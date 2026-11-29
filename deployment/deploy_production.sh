@@ -304,6 +304,12 @@ restore_timers() {
     echo ""
     echo "Restarting the timers that were running before the deploy..."
     for timer in $RUNNING_TIMERS; do
+        # The pre-pulse drives the pump only for the executor's program; the
+        # list is sorted by name, so the executor timer was restarted already
+        if [ "$timer" = "redhouse-pre-pulse.timer" ] \
+            && ! systemctl is-active -q redhouse-execute-program.timer; then
+            continue
+        fi
         if ! systemctl is-active -q "$timer"; then
             systemctl start "$timer" && echo "  [OK] $timer"
         fi
@@ -517,6 +523,7 @@ TIMERS=(
     "redhouse-solar-prediction"
     "redhouse-generate-program"
     "redhouse-execute-program"
+    "redhouse-pre-pulse"
     "redhouse-garage-heater"
     "redhouse-power-cap"
     "redhouse-load-guard"
@@ -558,6 +565,11 @@ is_always_on() {
 }
 
 should_run() {
+    # The pre-pulse only prepares the executor's ON, so it runs with it
+    if [ "$1" = "redhouse-pre-pulse" ]; then
+        should_run "redhouse-execute-program"
+        return
+    fi
     [ "$START_ALL" = true ] || was_running "$1.timer" || is_always_on "$1"
 }
 
