@@ -202,10 +202,10 @@ def process_checkwatt_data(json_data: dict) -> list[dict]:
     points: dict[int, dict[str, Any]] = {}
     for col_idx, column_name in enumerate(CHECKWATT_COLUMNS):
         meter = json_data["Meters"][col_idx]
-        # The SoC is dated by the start of its minute, a delta by the end
+        # Every Date is the start of its minute; the deltas leave out the first
         shift = 0 if col_idx == 0 else 60
         for instant, measurement in zip(_meter_instants(meter, shift), meter["Measurements"]):
-            epoch = int(instant.timestamp()) - shift
+            epoch = int(instant.timestamp())
             points.setdefault(epoch, {"epoch_timestamp": epoch})[column_name] = measurement["Value"]
 
     epochs = sorted(points)

@@ -52,7 +52,7 @@ def _utc(text):
 @pytest.mark.parametrize(
     "first, last, lost",
     [
-        ("2026-10-24 22:30", "2026-10-25 03:30", ["2026-10-25 00:59"]),
+        ("2026-10-24 22:30", "2026-10-25 03:30", ["2026-10-25 01:00"]),
         ("2027-03-27 22:30", "2027-03-28 03:30", []),
     ],
     ids=["autumn", "spring"],
@@ -76,7 +76,8 @@ def test_the_runs_write_every_minute_at_its_own_moment(first, last, lost):
 
     window = pd.date_range(pd.Timestamp(first) + pd.Timedelta(hours=1), last, freq="min")
     expected = {int(t.timestamp()) for t in window.tz_localize("UTC")[:-2]}
-    # The API gives no delta for the last minute of the first pass
+    # Only a range from 03:00 winter time reaches the second pass, and the
+    # API leaves out its first delta: the minute at 03:00 winter time
     lost_epochs = {_utc(t) for t in lost}
     assert expected <= written["Battery_SoC"]
     for column in CHECKWATT_COLUMNS[1:]:
@@ -107,9 +108,10 @@ def test_a_range_from_before_the_repeated_hour_skips_its_second_pass():
     soc = sorted(epoch for epoch, point in points.items() if "Battery_SoC" in point)
     assert soc[61] == _utc("2026-10-25 00:59")  # 03:59 summer time
     assert soc[62] == _utc("2026-10-25 02:00")  # 04:00 winter time
-    # The delta dated 04:00 winter time is the minute before it
-    assert "BatteryCharge" in points[_utc("2026-10-25 01:59")]
-    assert "BatteryCharge" not in points[_utc("2026-10-25 00:59")]
+    # Each delta is the minute its Date starts; the second pass has none
+    assert "BatteryCharge" in points[_utc("2026-10-25 00:59")]
+    assert "BatteryCharge" in points[_utc("2026-10-25 02:00")]
+    assert _utc("2026-10-25 01:59") not in points
 
 
 def test_a_range_from_the_second_pass_is_labelled_in_winter_time():

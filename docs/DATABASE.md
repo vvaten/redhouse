@@ -318,8 +318,12 @@ each 1-minute interval (not cumulative energy in Wh).
 | `SolarYield` | float | W | Solar panel generation power |
 
 **Notes:**
-- The last record of each API fetch has only `Battery_SoC`; other fields are
-  excluded because the final delta interval is incomplete.
+- Each record's time is the start of its minute, as the API Date gives it.
+  The API leaves out the first delta minute of a range, so the first record
+  of each fetch has only `Battery_SoC`.
+- Records written before the collector fix of 2026-11-30 reached production
+  put the delta fields one minute early: the value at 09:00 is the minute
+  09:01-09:02. `Battery_SoC` is correct.
 - In test environments the measurement name is `checkwatt_v2` to avoid field
   type conflicts with old test data.
 - Meter IDs are configured via `CHECKWATT_METER_IDS` (comma-separated). The

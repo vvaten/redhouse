@@ -104,20 +104,52 @@ class TestCheckWattCollection(unittest.TestCase):
         # Should have 3 data points
         self.assertEqual(len(result), 3)
 
-        # Check first data point
+        # The API leaves out the first delta minute, so the first record has
+        # only Battery_SoC
         self.assertEqual(result[0]["Battery_SoC"], 50.0)
-        self.assertEqual(result[0]["BatteryCharge"], 100.0)
-        self.assertEqual(result[0]["SolarYield"], 300.0)
+        self.assertNotIn("BatteryCharge", result[0])
+        self.assertNotIn("SolarYield", result[0])
+        self.assertEqual(result[1]["BatteryCharge"], 100.0)
+        self.assertEqual(result[1]["SolarYield"], 300.0)
         self.assertIn("epoch_timestamp", result[0])
 
         # Check timestamps are 60 seconds apart
         self.assertEqual(result[1]["epoch_timestamp"] - result[0]["epoch_timestamp"], 60)
         self.assertEqual(result[2]["epoch_timestamp"] - result[1]["epoch_timestamp"], 60)
 
-        # Last record should only have Battery_SoC
         self.assertEqual(result[2]["Battery_SoC"], 52.0)
-        self.assertNotIn("BatteryCharge", result[2])
-        self.assertNotIn("SolarYield", result[2])
+        self.assertEqual(result[2]["BatteryCharge"], 110.0)
+        self.assertEqual(result[2]["SolarYield"], 310.0)
+
+    def test_a_delta_is_stored_at_the_start_of_the_minute_its_date_names(self):
+        """CheckWatt's own panel and the Shelly EM3 put the 2026-11-30 battery
+        start in the minute dated 09:00, so that value belongs at 09:00."""
+        meters = [
+            {
+                "DateFromUTC": "2026-11-30T06:58:00",
+                "Measurements": [
+                    {"Date": f"2026-11-30T{wall}:00", "Value": value}
+                    for wall, value in zip(walls, values)
+                ],
+            }
+            for walls, values in [
+                (("08:58", "08:59", "09:00"), (70.0, 70.0, 70.0)),
+                (("08:59", "09:00"), (0.0, 2640.0)),
+                (("08:59", "09:00"), (1260.0, 0.0)),
+                (("08:59", "09:00"), (180.0, 4020.0)),
+                (("08:59", "09:00"), (0.0, 0.0)),
+                (("08:59", "09:00"), (0.0, 0.0)),
+            ]
+        ]
+
+        points = process_checkwatt_data({"Grouping": "delta", "Meters": meters})
+
+        nine = int(datetime.datetime(2026, 11, 30, 7, 0, tzinfo=datetime.timezone.utc).timestamp())
+        by_epoch = {point["epoch_timestamp"]: point for point in points}
+        self.assertEqual(by_epoch[nine]["BatteryCharge"], 2640.0)
+        self.assertEqual(by_epoch[nine]["EnergyImport"], 4020.0)
+        self.assertEqual(by_epoch[nine - 60]["BatteryDischarge"], 1260.0)
+        self.assertNotIn("BatteryCharge", by_epoch[nine - 120])
 
     def test_process_checkwatt_data_wrong_grouping(self):
         """Test error on wrong grouping type."""
