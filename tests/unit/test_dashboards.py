@@ -73,6 +73,13 @@ def test_energy_meters_shows_the_solar_prediction_in_watts(name):
 
 
 @pytest.mark.parametrize("name", sorted(PREDICTION_BUCKET))
+def test_spot_price_draws_each_price_over_the_quarter_it_starts(name):
+    """A price is stored at the start of its quarter, so its step goes forward."""
+    custom = _panels(name)["Spot Price"]["fieldConfig"]["defaults"]["custom"]
+    assert custom["lineInterpolation"] == "stepAfter"
+
+
+@pytest.mark.parametrize("name", sorted(PREDICTION_BUCKET))
 def test_a_bucket_is_picked_by_the_past_part_of_the_range(name):
     """Only the past holds data; with now/d+2d the full range is 3 days."""
     tiered = 0
