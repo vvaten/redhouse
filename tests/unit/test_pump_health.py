@@ -67,6 +67,13 @@ class TestTheTripNight:
 
 
 class TestSolarAndBattery:
+    def test_the_minute_after_a_battery_step_sees_only_the_new_power(self):
+        """On 2026-11-30 the battery started at 09:00:06, CheckWatt dates it
+        09:00, and the 3EM poll at 09:01:02 shows it."""
+        step = local("2026-11-30 09:00")
+        net = {step - 60: 0.0, step: 2.64, step + 60: 2.94}
+        assert ph._behind(net, step + 60) == pytest.approx((2.64 + 2.94) / 2)
+
     def test_a_sunny_day_does_not_pull_the_base_down(self):
         """On 2026-11-05 the panels gave 3.5 kW and raw L2 went to -0.7 kW."""
         minutes, net = frame("day_idle_nov05"), behind("day_idle_nov05")
