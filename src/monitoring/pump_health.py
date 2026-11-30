@@ -22,8 +22,8 @@ STEP_KW = 0.5
 BLIP_MIN = 2
 # CheckWatt data arrives up to about 8 min late; those minutes are skipped
 MIN_DATA_SHARE = 0.85
-# The 3EM sees a CheckWatt step 1 to 2 min after its time stamp
-BEHIND_LAG_MIN = 2
+# The 3EM sees a CheckWatt step 0 to 1 min after its time stamp
+BEHIND_LAG_MIN = 1
 # CheckWatt fields (W) and their sign in the power behind the 3EM
 BEHIND_SIGN = {"BatteryCharge": 1.0, "BatteryDischarge": -1.0, "SolarYield": -1.0}
 
