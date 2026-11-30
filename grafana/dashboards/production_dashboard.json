@@ -816,7 +816,7 @@
                             "viz": false
                         },
                         "insertNulls": false,
-                        "lineInterpolation": "stepBefore",
+                        "lineInterpolation": "stepAfter",
                         "lineWidth": 2,
                         "pointSize": 5,
                         "scaleDistribution": {
