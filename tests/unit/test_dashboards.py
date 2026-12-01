@@ -80,6 +80,17 @@ def test_spot_price_draws_each_price_over_the_quarter_it_starts(name):
 
 
 @pytest.mark.parametrize("name", sorted(PREDICTION_BUCKET))
+def test_hot_water_annotations_show_only_on_the_hot_water_panel(name):
+    """Several cycles a day would put lines across every other panel."""
+    dashboard = json.loads((DASHBOARDS / name).read_text(encoding="utf-8"))
+    hot_water = [a for a in dashboard["annotations"]["list"] if a["name"].startswith("Hot water:")]
+    assert len(hot_water) == 3
+    only_hot_water = {"exclude": False, "ids": [_panels(name)["Hot Water"]["id"]]}
+    for annotation in hot_water:
+        assert annotation["filter"] == only_hot_water, annotation["name"]
+
+
+@pytest.mark.parametrize("name", sorted(PREDICTION_BUCKET))
 def test_a_bucket_is_picked_by_the_past_part_of_the_range(name):
     """Only the past holds data; with now/d+2d the full range is 3 days."""
     tiered = 0
