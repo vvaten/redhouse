@@ -19,6 +19,12 @@
                     "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
                 },
                 "enable": true,
+                "filter": {
+                    "exclude": false,
+                    "ids": [
+                        30
+                    ]
+                },
                 "hide": false,
                 "iconColor": "blue",
                 "name": "Hot water: regular",
@@ -33,6 +39,12 @@
                     "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
                 },
                 "enable": true,
+                "filter": {
+                    "exclude": false,
+                    "ids": [
+                        30
+                    ]
+                },
                 "hide": false,
                 "iconColor": "red",
                 "name": "Hot water: legionella_boost",
@@ -47,6 +59,12 @@
                     "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
                 },
                 "enable": true,
+                "filter": {
+                    "exclude": false,
+                    "ids": [
+                        30
+                    ]
+                },
                 "hide": false,
                 "iconColor": "orange",
                 "name": "Hot water: heater_run",
