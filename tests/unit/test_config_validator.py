@@ -1,8 +1,9 @@
 """Unit tests for configuration validation."""
 
+import os
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.common.config_validator import (
     ConfigValidationError,
@@ -36,6 +37,14 @@ class TestConfigValidator(unittest.TestCase):
         self.assertTrue(names, "no INFLUXDB_BUCKET_ entries found in .env.example")
         unclassified = [n for n in names if not ConfigValidator.is_production_bucket(n)]
         self.assertEqual(unclassified, [], f"unclassified production buckets: {unclassified}")
+
+    def test_the_air_quality_bucket_is_a_production_bucket_and_staging_may_not_write_it(self):
+        self.assertTrue(ConfigValidator.is_production_bucket("air_quality"))
+        self.assertFalse(ConfigValidator.is_production_bucket("air_quality_staging"))
+        with patch.dict(os.environ, {"STAGING_MODE": "true"}):
+            with self.assertRaises(ConfigValidationError):
+                ConfigValidator.validate_write("air_quality", {"pm25": 3.0})
+            self.assertIsNone(ConfigValidator.validate_write("air_quality_staging", {"pm25": 3.0}))
 
     def test_is_test_bucket(self):
         """Test test bucket detection."""
