@@ -87,3 +87,24 @@ def test_staging_reads_the_production_temperatures_and_ping_data(tmp_path):
         "INFLUXDB_BUCKET_NETWORK": "network",
     }
     assert _validate(tmp_path, staging=True, override=override)[0]
+
+
+def test_the_air_quality_bucket_and_device_url_are_required(tmp_path):
+    for key in ["INFLUXDB_BUCKET_AIR_QUALITY", "AIRVISUAL_OUTDOOR_DEVICE_API"]:
+        valid, errors, _ = _validate(tmp_path, staging=False, drop=[key])
+        assert not valid
+        assert any(key in e for e in errors)
+
+
+def test_staging_may_not_name_the_production_air_quality_bucket(tmp_path):
+    override = {"INFLUXDB_BUCKET_AIR_QUALITY": "air_quality"}
+    valid, errors, _ = _validate(tmp_path, staging=True, override=override)
+    assert not valid
+    assert any("INFLUXDB_BUCKET_AIR_QUALITY=air_quality" in e for e in errors)
+
+
+def test_the_device_url_placeholder_of_the_example_is_a_warning(tmp_path):
+    override = {"AIRVISUAL_OUTDOOR_DEVICE_API": "https://device.iqair.com/v2/your-device-id-here"}
+    valid, _, warnings = _validate(tmp_path, staging=False, override=override)
+    assert valid
+    assert any("AIRVISUAL_OUTDOOR_DEVICE_API" in w for w in warnings)

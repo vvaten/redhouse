@@ -191,6 +191,10 @@ class Config:
     def influxdb_bucket_solar_prediction(self) -> str:
         return self._require_env("INFLUXDB_BUCKET_SOLAR_PREDICTION")
 
+    @property
+    def influxdb_bucket_air_quality(self) -> str:
+        return self._require_env("INFLUXDB_BUCKET_AIR_QUALITY")
+
     # Weather configuration (from .env - PII)
     @property
     def weather_latlon(self) -> str:
@@ -200,6 +204,11 @@ class Config:
     @property
     def fingrid_api_key(self) -> str:
         return self._require_env("FINGRID_API_KEY")
+
+    # The device URL is the secret: its id is the credential
+    @property
+    def airvisual_outdoor_device_api(self) -> str:
+        return self._require_env("AIRVISUAL_OUTDOOR_DEVICE_API")
 
     # Hardware configuration (from config.yaml)
     @property
@@ -246,6 +255,10 @@ class Config:
     @property
     def pump_health_section(self) -> dict:
         return dict(self._require_yaml("pump_health"))
+
+    @property
+    def air_quality_section(self) -> dict:
+        return dict(self._require_yaml("air_quality"))
 
     # Heating configuration (from config.yaml)
     @property

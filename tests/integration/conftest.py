@@ -34,6 +34,7 @@ TEST_BUCKETS = {
     "INFLUXDB_BUCKET_NETWORK": "network_test",
     "INFLUXDB_BUCKET_NETWORK_1HOUR": "network_1hour_test",
     "INFLUXDB_BUCKET_SOLAR_PREDICTION": "solar_prediction_test",
+    "INFLUXDB_BUCKET_AIR_QUALITY": "air_quality_test",
 }
 
 

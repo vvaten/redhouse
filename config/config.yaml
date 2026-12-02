@@ -122,6 +122,29 @@ pump_health:
   no_step_min: 90
   below_outdoor_c: 8.0
 
+air_quality:
+  day_start_local: "07:00"
+  day_end_local: "22:00"
+  day_interval_s: 120
+  night_interval_s: 3000
+  sweep_interval_s: 125
+  phase_mode: sweep        # sweep | fixed
+  poll_second: 20
+  low_remaining: 3
+  low_remaining_wait_s: 300
+  backoff_429_s: [900, 1800, 3600]
+  error_streak: 3
+  error_wait_s: 600
+  stale_alert_s: 600
+  http_timeout_s: 20
+  shared_dir: /var/lib/redhouse-shared/airvisual_outdoor
+  # The AirVisual Outdoor moves; UTC starts, gaps hold no rows
+  locations:
+    - {from_utc: "2025-11-01T00:00:00Z", location: main_entrance}
+    - {from_utc: "2025-12-31T07:00:00Z", location: indoor}
+    - {from_utc: "2026-01-19T07:00:00Z", location: main_entrance}
+    - {from_utc: "2026-11-22T11:39:00Z", location: air_intake}
+
 hardware:
   pump_i2c_bus: 1
   pump_i2c_address: 0x10

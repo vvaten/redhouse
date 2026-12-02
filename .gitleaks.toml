@@ -14,3 +14,11 @@ description = "A hex value of 32 or more characters assigned to a key, token, se
 regex = '''(?i)[a-z0-9_.-]*(?:key|token|secret|password)[a-z0-9_.-]*["']?\s*[:=]\s*["']?([0-9a-f]{32,})\b'''
 secretGroup = 1
 keywords = ["key", "token", "secret", "password"]
+
+# The id in an IQAir device API URL is the credential of the AirVisual
+# Outdoor. The placeholder in .env.example has no 24 hex id.
+[[rules]]
+id = "iqair-device-url"
+description = "An IQAir device API URL with its 24 hex id"
+regex = '''device\.iqair\.com/v2/[0-9a-f]{24}\b'''
+keywords = ["device.iqair.com"]
