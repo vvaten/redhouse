@@ -29,8 +29,10 @@ DISK_CRITICAL_PERCENT = 90
 
 # Oneshot services that run at boot, with no timer to watch
 BOOT_SERVICES = ["redhouse-pump-restore"]
-# Long-running services, not installed in staging
-LONG_RUNNING_SERVICES = ["redhouse-shelly-ht"]
+# Long-running services of production
+LONG_RUNNING_SERVICES = ["redhouse-shelly-ht", "redhouse-airvisual-outdoor"]
+# Staging installs only this one: the Shelly sensors report to production's port
+STAGING_LONG_RUNNING_SERVICES = ["redhouse-airvisual-outdoor"]
 
 # A repeating problem must not mail on every run. 96 runs a day once
 # exhausted the Resend daily quota and buried the real alerts.
@@ -173,18 +175,28 @@ def check_systemd_services() -> tuple[list[str], list[str]]:
         if _systemctl("is-failed", unit) == "failed":
             failures.append(f"Boot unit {unit} failed: check the pump state")
 
-    long_running = [] if _is_staging() else LONG_RUNNING_SERVICES
-    for unit in (f"{service}.service" for service in long_running):
-        if _systemctl("is-enabled", unit) == "enabled":
-            checked += 1
-            active = _systemctl("is-active", unit)
-            if active != "active":
-                failures.append(f"Service {unit} is enabled but {active}")
+    checked += _check_long_running(failures)
 
     if not failures:
         logger.info("All %d enabled systemd timers and services are active", checked)
 
     return failures, warnings
+
+
+def _check_long_running(failures: list) -> int:
+    """Check the long-running services; returns how many were checked."""
+    checked = 0
+    long_running = STAGING_LONG_RUNNING_SERVICES if _is_staging() else LONG_RUNNING_SERVICES
+    for unit in (_timer_unit(service).replace(".timer", ".service") for service in long_running):
+        if _systemctl("is-enabled", unit) == "enabled":
+            checked += 1
+            active = _systemctl("is-active", unit)
+            if active != "active":
+                failures.append(f"Service {unit} is enabled but {active}")
+        elif _is_staging() and _systemctl("is-failed", unit) == "failed":
+            # Staging starts its logger by hand, never enables it
+            failures.append(f"Service {unit} is not enabled and failed")
+    return checked
 
 
 def check_url_reachable(url: str, name: str, timeout: int = 10) -> Optional[str]:

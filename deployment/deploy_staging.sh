@@ -2,7 +2,8 @@
 # RedHouse Staging Deployment Script
 #
 # Deploys code to /opt/redhouse-staging for testing.
-# Does NOT enable systemd timers (manual testing only).
+# Does NOT enable systemd timers (manual testing only). A staging logger that
+# ran before the update is stopped for it and started again after.
 # Copies latest production data to staging buckets.
 #
 # Usage:
@@ -42,17 +43,45 @@ fi
 RUNNING_TIMERS=$(systemctl list-units --state=active --plain --no-legend \
     'redhouse-staging-*.timer' 2>/dev/null | awk '{print $1}')
 
+# Long-running staging services, by their name in staging_timers.sh
+RUNNING_SERVICES=""
+for service in airvisual-outdoor; do
+    if systemctl is-active -q "redhouse-staging-$service.service"; then
+        RUNNING_SERVICES="$RUNNING_SERVICES $service"
+    fi
+done
+
+# Set at the end: a logger stopped for an update that failed stays stopped
+DEPLOY_OK=false
+
 restore_timers() {
-    if [ -z "$RUNNING_TIMERS" ]; then
+    if [ -z "$RUNNING_TIMERS" ] && [ -z "$RUNNING_SERVICES" ]; then
         return
     fi
     echo ""
-    echo "Restarting the staging timers that were running..."
+    echo "Restarting the staging timers and services that were running..."
     for timer in $RUNNING_TIMERS; do
         systemctl start "$timer" && echo "  [OK] $timer"
     done
+    # Refuses while production's twin is enabled; that must not stop production's
+    for service in $RUNNING_SERVICES; do
+        if [ "$DEPLOY_OK" != true ]; then
+            echo "  [WARN] staging $service stays stopped: the deploy did not finish"
+            continue
+        fi
+        bash "$DEPLOY_DIR/deployment/staging_timers.sh" start "$service" \
+            || echo "  [WARN] staging $service stays stopped"
+    done
 }
 trap restore_timers EXIT
+
+if [ -n "$RUNNING_SERVICES" ]; then
+    echo "Stopping running staging services for the update..."
+    for service in $RUNNING_SERVICES; do
+        systemctl stop "redhouse-staging-$service.service" && echo "  [OK] stopped $service"
+    done
+    echo ""
+fi
 
 if [ -n "$RUNNING_TIMERS" ]; then
     echo "Stopping running staging timers for the update..."
@@ -61,6 +90,25 @@ if [ -n "$RUNNING_TIMERS" ]; then
     done
     echo ""
 fi
+
+# The shared folder of the Outdoor logger: its lock and its rate state. Its
+# path is read from config.yaml, the one place that names it. The staging
+# unit keeps this path (it is outside /opt), so both loggers share the folder.
+create_shared_dir() {
+    local shared_dir
+    shared_dir=$(sudo -u pi "$VENV_DIR/bin/python" -I -c \
+        'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["air_quality"]["shared_dir"])' \
+        "$DEPLOY_DIR/config/config.yaml")
+    case "$shared_dir" in
+        /*) ;;
+        *)
+            echo "[FAIL] air_quality.shared_dir '$shared_dir' in config.yaml is not absolute"
+            exit 1
+            ;;
+    esac
+    install -d -o pi -g pi "$shared_dir"
+    echo "[OK] $shared_dir"
+}
 
 # --- Initial setup or update ---
 
@@ -131,6 +179,7 @@ if ! grep -q "STAGING_MODE=true" "$DEPLOY_DIR/.env"; then
     echo "Fix: Set STAGING_MODE=true in $DEPLOY_DIR/.env"
     echo "The staging timers stay stopped until a deploy passes"
     RUNNING_TIMERS=""
+    RUNNING_SERVICES=""
     exit 1
 fi
 
@@ -138,6 +187,7 @@ if ! sudo -u pi "$VENV_DIR/bin/python" -I scripts/validate_env.py "$DEPLOY_DIR/.
     echo "[FAIL] $DEPLOY_DIR/.env is not a valid staging configuration"
     echo "The staging timers stay stopped until a deploy passes"
     RUNNING_TIMERS=""
+    RUNNING_SERVICES=""
     exit 1
 fi
 
@@ -164,6 +214,8 @@ if sudo -u pi "$VENV_DIR/bin/pytest" tests/unit/ -v --tb=short; then
     echo "[OK] All tests passed"
 else
     echo "[FAIL] Tests failed - deployment aborted"
+    # The timers restart on the old code, as before; the logger stays stopped
+    RUNNING_SERVICES=""
     exit 1
 fi
 
@@ -171,6 +223,8 @@ fi
 
 mkdir -p /var/log/redhouse
 chown pi:pi /var/log/redhouse
+
+create_shared_dir
 
 # --- Generate staging systemd units (installed but NOT enabled) ---
 
@@ -189,6 +243,8 @@ fi
 
 # --- Done ---
 
+DEPLOY_OK=true
+
 echo ""
 echo "=================================================="
 echo "Staging Deployment Complete!"
@@ -205,6 +261,9 @@ echo "  sudo deployment/staging_timers.sh start             # Start all"
 echo "  sudo deployment/staging_timers.sh start temperature  # Start one"
 echo "  sudo deployment/staging_timers.sh stop               # Stop all"
 echo "  sudo deployment/staging_timers.sh status             # Show active"
+echo ""
+echo "Staging Outdoor logger (refused while production's is enabled):"
+echo "  sudo deployment/staging_timers.sh start airvisual-outdoor"
 echo ""
 echo "Staging data gaps of the last 2 days are filled from production."
 echo "To fill again: python deployment/copy_production_to_staging.py --days 1"

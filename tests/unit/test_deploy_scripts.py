@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -748,3 +749,304 @@ class TestDeployGates:
             'echo "[FAIL] Deploy finished with timers or boot units in the wrong state"'
             in self.TEXT
         )
+
+
+STAGING_TIMERS = REPO / "deployment" / "staging_timers.sh"
+GENERATOR = REPO / "deployment" / "generate_staging_systemd.sh"
+OUTDOOR_UNIT = REPO / "deployment" / "systemd" / "redhouse-airvisual-outdoor.service"
+OUTDOOR = "redhouse-airvisual-outdoor"
+OUTDOOR_STAGING = "redhouse-staging-airvisual-outdoor"
+
+
+def _shell_function(script: Path, name: str) -> str:
+    """The text of a shell function, taken verbatim from the script."""
+    match = re.search(rf"^{name}\(\) \{{.*?^\}}\n", script.read_text(encoding="utf-8"), re.S | re.M)
+    assert match, f"{name} not found in {script.name}"
+    return match.group(0)
+
+
+def _bash(script: str, **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [BASH, "-c", script], capture_output=True, text=True, timeout=60, **kwargs
+    )
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+class TestOutdoorLoggerService:
+    """The Outdoor logger is long running, in both environments, one at a time."""
+
+    def test_production_deploy_lists_it_as_long_running(self):
+        text = PRODUCTION_DEPLOY.read_text(encoding="utf-8")
+        assert OUTDOOR in _list(text, "LONG_RUNNING")
+        assert OUTDOOR in _list(text, "HAS_STAGING_TWIN")
+
+    def test_a_fresh_install_installs_the_unit_but_never_enables_or_starts_it(self):
+        text = INSTALL.read_text(encoding="utf-8")
+        assert "cp deployment/systemd/*.service /etc/systemd/system/" in text
+        assert OUTDOOR not in text.replace(f"# {OUTDOOR}.service is installed", "")
+        assert not re.search(r"systemctl (enable|start|restart)[^\n]*airvisual", text)
+
+    def test_the_production_unit_conflicts_with_the_staging_unit(self):
+        text = OUTDOOR_UNIT.read_text(encoding="utf-8")
+        assert _values(text, "Conflicts") == [f"{OUTDOOR_STAGING}.service"]
+        assert f"{OUTDOOR_STAGING}.service" in _values(text, "After")
+
+    def _generated(self, source: Path, tmp_path: Path) -> str:
+        """The production file after the generator's own sed commands."""
+        text = GENERATOR.read_text(encoding="utf-8")
+        block = re.search(r"    sed \\\n(.*?)\"\$src_file\"", text, re.DOTALL)
+        assert block, "generator sed block not found"
+        exprs = " ".join(f"-e '{e}'" for e in re.findall(r"-e '([^']+)'", block.group(1)))
+        target = tmp_path / source.name
+        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        script = f"sed -i {exprs} '{target.as_posix()}'"
+        twin = re.search(
+            r"    if \[ \"\$staging_name\" = \"[^\"]+\" \]; then\n        sed -i \\\n(.*?)\"/etc",
+            text,
+            re.DOTALL,
+        )
+        assert twin, "generator twin sed block not found"
+        if source == OUTDOOR_UNIT:
+            twin_exprs = " ".join(f"-e '{e}'" for e in re.findall(r"-e '([^']+)'", twin.group(1)))
+            script += f"; sed -i {twin_exprs} '{target.as_posix()}'"
+        result = _bash(script)
+        assert result.returncode == 0, result.stderr
+        return target.read_text(encoding="utf-8")
+
+    def test_the_generator_makes_a_staging_unit_that_conflicts_with_production(self, tmp_path):
+        text = self._generated(OUTDOOR_UNIT, tmp_path)
+        assert _values(text, "Conflicts") == [f"{OUTDOOR}.service"]
+        # Conflicts= does not order, so each unit starts after the other's stop
+        assert f"{OUTDOOR}.service" in _values(text, "After")
+        assert f"{OUTDOOR_STAGING}.service" not in _values(text, "After")
+        assert _values(text, "ExecStart")[0].startswith("/opt/redhouse-staging/venv/bin/python ")
+        assert _values(text, "SyslogIdentifier") == [OUTDOOR_STAGING]
+        assert _values(text, "Description") == ["RedHouse Staging AirVisual Outdoor Logger"]
+
+    def test_the_generator_names_the_staging_unit_it_rewrites(self):
+        text = GENERATOR.read_text(encoding="utf-8")
+        assert f'"$staging_name" = "{OUTDOOR_STAGING}.service"' in text
+
+    def test_the_generator_still_skips_only_the_shelly_receiver(self):
+        text = GENERATOR.read_text(encoding="utf-8")
+        skipped = re.findall(r'"\$filename" = "([^"]+)"', text)
+        assert skipped == ["redhouse-shelly-ht.service"]
+
+    def test_the_generator_leaves_the_shared_dir_alone(self, tmp_path):
+        """The path sits outside /opt/redhouse, so both loggers share one folder."""
+        config = REPO / "config" / "config.yaml"
+        before = re.search(r"^  shared_dir: (\S+)$", config.read_text(encoding="utf-8"), re.M)
+        assert before and before.group(1).startswith("/var/lib/redhouse-shared/")
+        after = re.search(r"^  shared_dir: (\S+)$", self._generated(config, tmp_path), re.M)
+        assert after and after.group(1) == before.group(1)
+
+    @pytest.mark.parametrize("script", [PRODUCTION_DEPLOY, STAGING_DEPLOY])
+    def test_both_deploys_create_the_shared_dir_from_config_yaml(self, script, tmp_path):
+        fake_python = tmp_path / "bin" / "python"
+        fake_python.parent.mkdir()
+        fake_python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        fake_python.chmod(0o755)
+        recorded = tmp_path / "install.txt"
+        result = _bash(
+            'sudo() { shift 2; "$@"; }\n'
+            f"install() {{ echo \"$@\" > '{recorded}'; }}\n"
+            f"VENV_DIR='{tmp_path}'\nDEPLOY_DIR='{REPO}'\n"
+            + _shell_function(script, "create_shared_dir")
+            + "create_shared_dir\n"
+        )
+        assert result.returncode == 0, result.stderr
+        shared = re.search(
+            r"^  shared_dir: (\S+)$", (REPO / "config" / "config.yaml").read_text(), re.M
+        )
+        assert recorded.read_text(encoding="utf-8").strip() == f"-d -o pi -g pi {shared.group(1)}"
+
+    @pytest.mark.parametrize("script", [PRODUCTION_DEPLOY, STAGING_DEPLOY])
+    def test_a_relative_shared_dir_stops_the_deploy(self, script, tmp_path):
+        (tmp_path / "config").mkdir()
+        (tmp_path / "config" / "config.yaml").write_text(
+            "air_quality:\n  shared_dir: relative/dir\n", encoding="utf-8"
+        )
+        fake_python = tmp_path / "bin" / "python"
+        fake_python.parent.mkdir()
+        fake_python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        fake_python.chmod(0o755)
+        result = _bash(
+            'sudo() { shift 2; "$@"; }\n'
+            "install() { echo INSTALLED; }\n"
+            f"VENV_DIR='{tmp_path}'\nDEPLOY_DIR='{tmp_path}'\n"
+            + _shell_function(script, "create_shared_dir")
+            + "create_shared_dir\n"
+        )
+        assert result.returncode == 1
+        assert "not absolute" in result.stdout and "INSTALLED" not in result.stdout
+
+    def test_production_creates_the_shared_dir_after_the_venv_exists(self):
+        text = PRODUCTION_DEPLOY.read_text(encoding="utf-8")
+        assert text.index("-r requirements.txt") < text.index("\ncreate_shared_dir\n")
+
+    def test_production_retires_the_staging_twin_only_when_it_starts_the_service(self):
+        text = PRODUCTION_DEPLOY.read_text(encoding="utf-8")
+        start = text.index(
+            '    if service_should_run "$service"; then\n        retire_staging_twin'
+        )
+        retire = text.index('retire_staging_twin "$service"', start)
+        restart = text.index('systemctl restart "$service.service"', start)
+        skipped = text.index("    else\n", start)
+        assert retire < restart < skipped
+
+    def test_retiring_stops_and_disables_the_staging_unit_of_a_service_with_a_twin(self):
+        script = PRODUCTION_DEPLOY
+        result = _bash(
+            'systemctl() { echo "systemctl $*"; }\n'
+            'HAS_STAGING_TWIN=("redhouse-airvisual-outdoor")\n'
+            + _shell_function(script, "retire_staging_twin")
+            + "retire_staging_twin redhouse-airvisual-outdoor\n"
+            "echo ---\n"
+            "retire_staging_twin redhouse-shelly-ht\n"
+        )
+        assert result.returncode == 0, result.stderr
+        before, after = result.stdout.split("---")
+        assert f"systemctl stop {OUTDOOR_STAGING}.service" in before
+        assert f"systemctl disable {OUTDOOR_STAGING}.service" in before
+        assert before.index("stop") < before.index("disable")
+        assert "systemctl" not in after
+
+    def test_a_deploy_leaves_a_new_logger_disabled(self):
+        """The service is in LONG_RUNNING, so only an enabled one runs after a deploy."""
+        text = PRODUCTION_DEPLOY.read_text(encoding="utf-8")
+        assert 'systemctl is-enabled -q "$service.service"' in text
+        assert "  [SKIP] $service.service (not migrated, left stopped and disabled)" in text
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+class TestStagingLoggerControl:
+    """staging_timers.sh starts the staging logger only while production's is idle."""
+
+    def _start(self, production_state: str) -> subprocess.CompletedProcess:
+        """start_service with a stub systemctl; production_state is a word list:
+        enabled, active."""
+        return _bash(
+            "systemctl() {\n"
+            '    case "$1 $2 $3" in\n'
+            '        "is-enabled -q redhouse-airvisual-outdoor.service")'
+            f' case " {production_state} " in *" enabled "*) return 0;; *) return 1;; esac ;;\n'
+            '        "is-active -q redhouse-airvisual-outdoor.service")'
+            f' case " {production_state} " in *" active "*) return 0;; *) return 1;; esac ;;\n'
+            '        *) echo "systemctl $*" ;;\n'
+            "    esac\n}\n"
+            + _shell_function(STAGING_TIMERS, "production_twin_runs")
+            + _shell_function(STAGING_TIMERS, "start_service")
+            + "start_service airvisual-outdoor\n"
+        )
+
+    @pytest.mark.parametrize("state", ["enabled", "active", "enabled active"])
+    def test_start_is_refused_while_production_is_enabled_or_running(self, state):
+        result = self._start(state)
+        assert result.returncode == 1
+        assert "systemctl start" not in result.stdout
+        assert "enabled or running in production" in result.stdout
+
+    def test_start_runs_the_staging_unit_when_production_is_idle(self):
+        result = self._start("none")
+        assert result.returncode == 0, result.stdout
+        assert f"systemctl start {OUTDOOR_STAGING}.service" in result.stdout
+
+    def test_the_logger_is_started_by_name_and_never_by_start_all(self):
+        text = STAGING_TIMERS.read_text(encoding="utf-8")
+        assert _list(text, "SERVICES") == ["airvisual-outdoor"]
+        start = re.search(r"^    start\)\n(.*?)^        ;;", text, re.S | re.M)
+        assert start, "start branch not found"
+        unnamed = start.group(1).split("        else\n", 1)[1]
+        assert "SERVICES" not in unnamed and "start_service" not in unnamed
+
+    def test_the_logger_is_not_a_timer(self):
+        text = STAGING_TIMERS.read_text(encoding="utf-8")
+        assert "airvisual-outdoor" not in _list(text, "TIMERS")
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+class TestStagingDeployKeepsTheLogger:
+    TEXT = STAGING_DEPLOY.read_text(encoding="utf-8")
+
+    def test_a_running_logger_is_stopped_before_the_code_changes(self):
+        stop = self.TEXT.index('systemctl stop "redhouse-staging-$service.service"')
+        assert stop < self.TEXT.index('git reset --hard "origin/$BRANCH"')
+        assert "airvisual-outdoor" in self.TEXT[: self.TEXT.index("trap restore_timers EXIT")]
+
+    def test_it_is_started_again_through_the_guarded_start(self):
+        result = _bash(
+            "RUNNING_TIMERS=''\nRUNNING_SERVICES=' airvisual-outdoor'\nDEPLOY_DIR=/stage\nDEPLOY_OK=true\n"
+            'bash() { echo "bash $*"; return 1; }\n'
+            + _shell_function(STAGING_DEPLOY, "restore_timers")
+            + "restore_timers\n"
+        )
+        assert result.returncode == 0, result.stderr
+        assert "bash /stage/deployment/staging_timers.sh start airvisual-outdoor" in result.stdout
+        assert "staging airvisual-outdoor stays stopped" in result.stdout
+
+    def test_it_stays_stopped_when_the_deploy_did_not_finish(self):
+        result = _bash(
+            "RUNNING_TIMERS=' redhouse-staging-weather.timer'\nRUNNING_SERVICES=' airvisual-outdoor'\n"
+            "DEPLOY_DIR=/stage\nDEPLOY_OK=false\n"
+            'bash() { echo "bash $*"; }\nsystemctl() { echo "systemctl $*"; }\n'
+            + _shell_function(STAGING_DEPLOY, "restore_timers")
+            + "restore_timers\n"
+        )
+        assert "systemctl start redhouse-staging-weather.timer" in result.stdout
+        assert "bash " not in result.stdout.replace("bash $", "")
+        assert "airvisual-outdoor stays stopped: the deploy did not finish" in result.stdout
+
+    def test_the_deploy_is_marked_finished_only_at_the_end(self):
+        text = STAGING_DEPLOY.read_text(encoding="utf-8")
+        assert text.count("DEPLOY_OK=true") == 1
+        assert text.index("DEPLOY_OK=false") < text.index("trap restore_timers EXIT")
+        assert text.index("copy_production_to_staging.py") < text.index("DEPLOY_OK=true")
+
+    def test_nothing_is_started_when_nothing_ran_before(self):
+        result = _bash(
+            "RUNNING_TIMERS=''\nRUNNING_SERVICES=''\n"
+            'bash() { echo "bash $*"; }\nsystemctl() { echo "systemctl $*"; }\n'
+            + _shell_function(STAGING_DEPLOY, "restore_timers")
+            + "restore_timers\n"
+        )
+        assert result.stdout == ""
+
+    def test_a_failed_validation_leaves_the_logger_stopped_too(self):
+        assert self.TEXT.count('    RUNNING_SERVICES=""\n    exit 1') == 3
+
+    def test_failed_unit_tests_leave_the_logger_stopped_but_the_timers_restart(self):
+        block = re.search(r'echo "\[FAIL\] Tests failed.*?exit 1', self.TEXT, re.DOTALL)
+        assert block
+        assert 'RUNNING_SERVICES=""' in block.group(0)
+        assert 'RUNNING_TIMERS=""' not in block.group(0)
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+class TestStartAllLeavesTheOutdoorLogger:
+    TEXT = PRODUCTION_DEPLOY.read_text(encoding="utf-8")
+
+    def _should_run(self, service: str, start_all: str, migrated: str) -> int:
+        manual = re.search(r"^MANUAL_START_SERVICES=.*$", self.TEXT, re.M)
+        assert manual
+        script = (
+            f"START_ALL={start_all}\nMIGRATED_SERVICES='{migrated}'\n{manual.group(0)}\n"
+            + _shell_function(PRODUCTION_DEPLOY, "service_should_run")
+            + f"service_should_run {service}\n"
+        )
+        return _bash(script).returncode
+
+    def test_start_all_starts_the_other_long_running_services(self):
+        assert self._should_run("redhouse-shelly-ht", "true", "") == 0
+
+    def test_start_all_does_not_start_the_outdoor_logger(self):
+        assert self._should_run(OUTDOOR, "true", "") == 1
+
+    def test_an_enabled_outdoor_logger_still_restarts_with_or_without_start_all(self):
+        assert self._should_run(OUTDOOR, "false", f" {OUTDOOR} ") == 0
+        assert self._should_run(OUTDOOR, "true", f" {OUTDOOR} ") == 0
+
+    def test_without_start_all_only_the_enabled_ones_run(self):
+        assert self._should_run("redhouse-shelly-ht", "false", "") == 1
+
+    def test_the_usage_text_says_so(self):
+        assert "except the Outdoor" in self.TEXT.split("# --- Parse arguments ---")[1]

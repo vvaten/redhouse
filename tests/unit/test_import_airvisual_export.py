@@ -644,3 +644,60 @@ def test_fetch_stored_pivots_records_into_minutes_in_week_chunks():
     assert stored == {_at(2026, 1, 1): {"pm25": 3.0}}
     assert influx.query_with_retry.call_count == 3
     assert 'from(bucket: "air_quality_test")' in influx.query_with_retry.call_args.args[0]
+
+
+DELETE_WRITE = [
+    "--write",
+    "--delete-range",
+    "--from",
+    "2025-12-31T00:00:00Z",
+    "--to",
+    "2026-01-20T00:00:00Z",
+]
+
+
+def _with_poll_records(records):
+    """A client whose recent-poll query answers with `records` (none: no table)."""
+    client = MagicMock()
+    client.query_with_retry.return_value = [SimpleNamespace(records=records)] if records else []
+    return client
+
+
+def _run_with_client(argv, client):
+    with patch.object(tool, "get_config", return_value=_config()):
+        with patch.object(tool, "InfluxClient", return_value=client):
+            with patch.object(tool, "fetch_stored", return_value={}):
+                return tool.main([str(SAMPLE), *argv])
+
+
+@pytest.mark.parametrize("write", [[], ["--write"]])
+def test_delete_range_refuses_while_a_logger_wrote_a_poll_point_lately(write, capsys):
+    client = _with_poll_records([object()])
+    code = _run_with_client([a for a in DELETE_WRITE if a != "--write"] + write, client)
+    assert code == 1
+    assert "a logger is writing to air_quality_test: stop it first" in capsys.readouterr().err
+    client.client.delete_api.return_value.delete.assert_not_called()
+    client.write_with_retry.assert_not_called()
+
+
+@pytest.mark.parametrize("write", [[], ["--write"]])
+def test_delete_range_goes_on_when_no_poll_point_is_recent(write):
+    client = _with_poll_records([])
+    code = _run_with_client([a for a in DELETE_WRITE if a != "--write"] + write, client)
+    assert code == 0
+    assert client.client.delete_api.return_value.delete.called == bool(write)
+
+
+def test_the_recent_poll_query_asks_the_target_bucket_for_the_last_60_minutes():
+    client = _with_poll_records([])
+    _run_with_client(DELETE_WRITE, client)
+    query = client.query_with_retry.call_args_list[0].args[0]
+    assert 'from(bucket: "air_quality_test")' in query
+    assert "range(start: -60m)" in query
+    assert 'r._measurement == "airvisual_poll"' in query
+
+
+def test_a_write_without_delete_range_does_not_look_for_a_logger():
+    client = _with_poll_records([object()])
+    assert _run_with_client(["--write"], client) == 0
+    client.query_with_retry.assert_not_called()

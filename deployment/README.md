@@ -17,6 +17,11 @@ The system uses systemd services and timers to replace the old crontab-based sch
 | `redhouse-solar-prediction` | Hourly at :03 | Predict solar yield for optimization |
 | `redhouse-generate-program` | 15:06, retried hourly until 23:06 | Generate tomorrow's heating program |
 | `redhouse-execute-program` | Every 15 min (:00, :15, :30, :45) | Execute heating program commands (includes smart EVU cycling) |
+| `redhouse-airvisual-outdoor` | Long running | Poll the IQAir device API (every 2 min by day, 50 min by night) and store the AirVisual Outdoor readings |
+| `redhouse-shelly-ht` | Long running | Receive the Shelly H&T reports |
+
+The two long-running services have no timer. A production deploy starts one only
+if it is already enabled; otherwise it leaves it stopped and disabled.
 
 ## Deployment
 
@@ -200,6 +205,44 @@ The deployment script will:
 5. Restart all timers
 
 **Note:** Manual deployment may briefly interrupt data collection if run during critical times.
+
+## AirVisual Outdoor logger
+
+`redhouse-airvisual-outdoor` calls the IQAir device API, which allows 30 calls an hour,
+so only one logger may run at a time: production's or staging's. The units name each
+other in `Conflicts=`, and both deploy scripts create the shared folder
+`air_quality.shared_dir` from `config/config.yaml`
+(`/var/lib/redhouse-shared/airvisual_outdoor`, owned by `pi`). In it are the lock
+(`outdoor.lock`) and the rate state (`outdoor_state.json`), so a second instance exits
+at once and a switch cannot burst past the limit.
+
+The logger makes no call until `timedatectl` reports the clock as synchronized (the Pi
+has no RTC). It mails once per 6 hours when no reading was stored for 10 minutes in the
+day, and when the clock stays unsynchronized for 10 minutes.
+
+Staging runs it on request, and writes to `air_quality_staging`:
+
+```bash
+sudo deployment/staging_timers.sh start airvisual-outdoor   # refused while production's is enabled or running
+sudo deployment/staging_timers.sh stop airvisual-outdoor
+sudo deployment/staging_timers.sh status
+```
+
+`staging_timers.sh start` with no name starts no logger. `deploy_staging.sh` stops a
+running staging logger for the update and starts it again after.
+
+Takeover from staging, as the production unit is new and a deploy leaves it disabled:
+
+```bash
+sudo deployment/staging_timers.sh stop airvisual-outdoor
+sudo systemctl disable redhouse-staging-airvisual-outdoor.service
+sudo systemctl enable redhouse-airvisual-outdoor.service
+sudo deployment/deploy_production.sh        # starts it; it also stops and disables the staging unit
+```
+
+The import tool's `--delete-range` (dry run and `--write`) queries the bucket for an
+`airvisual_poll` point under 60 minutes old (the night poll interval and 10 minutes) and refuses if it finds one,
+so it works from any machine: stop the logger (production or staging) first, and wait an hour.
 
 ## Manual Service Management
 

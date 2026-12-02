@@ -18,6 +18,7 @@ for fn in ci_gate verify_timer_states verify_boot_units epoch_of verify_no_offsc
     fi
 done
 eval "$(sed -n '/^FIRES_ON_RESTART=(/,/^)/p' "$SCRIPT")"
+eval "$(grep '^MANUAL_START_SERVICES=' "$SCRIPT")"
 
 sudo() { shift 2; "$@"; }
 

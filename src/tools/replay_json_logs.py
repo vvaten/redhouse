@@ -13,9 +13,13 @@ from typing import Optional
 
 import pytz
 
+from src.common.config import get_config
 from src.common.json_logger import JSONDataLogger
 from src.common.local_time import HELSINKI
 from src.common.logger import setup_logger
+from src.data_collection.airvisual_config import validate_air_quality_section
+from src.data_collection.airvisual_outdoor import make_influx_writer
+from src.data_collection.airvisual_readings import parse_response, readings_to_points
 
 logger = setup_logger(__name__)
 
@@ -133,6 +137,15 @@ async def _replay_shelly_em3(data):
     return await write_shelly_em3_to_influx(processed)
 
 
+def _replay_airvisual_outdoor(data):
+    """Rewrite the minutes of an AirVisual Outdoor reply; the poll points are not replayed."""
+    config = get_config()
+    locations = validate_air_quality_section(config.air_quality_section)["locations"]
+    points = readings_to_points(parse_response(data), locations)
+    make_influx_writer(config, False)(points)
+    return True
+
+
 # Handler registry mapping data sources to replay functions
 REPLAY_HANDLERS = {
     "spot_prices": _replay_spot_prices,
@@ -141,6 +154,7 @@ REPLAY_HANDLERS = {
     "windpower": _replay_windpower,
     "temperature": _replay_temperature,
     "shelly_em3": _replay_shelly_em3,
+    "airvisual_outdoor": _replay_airvisual_outdoor,
 }
 
 
