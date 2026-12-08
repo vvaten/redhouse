@@ -571,6 +571,60 @@ class TestInfluxDBSaving(unittest.TestCase):
         # A naive time is shifted only where local time is not UTC, so check the cause too
         self.assertIsNotNone(points[1]._time.tzinfo)
 
+    def _program(self) -> dict:
+        return {
+            "program_date": "2026-12-09",
+            "input_parameters": {"avg_temperature_c": -5.2},
+            "planning_results": {
+                "total_heating_hours_needed": 1.0,
+                "total_heating_intervals_planned": 1,
+                "total_evu_off_intervals": 0,
+                "estimated_total_cost_eur": 0.5,
+                "cheapest_interval_price": 3.0,
+                "most_expensive_interval_price": 3.0,
+                "average_heating_price": 3.0,
+            },
+            "loads": {
+                "geothermal_pump": {
+                    "power_kw": 3.0,
+                    "schedule": [
+                        {"timestamp": 1796810400, "command": "ON", "duration_minutes": 60}
+                    ],
+                }
+            },
+        }
+
+    def test_a_plan_write_first_deletes_the_days_old_series(self):
+        """A re-run must not leave the ON points the new program dropped."""
+        for data_type in ("plan", "adjusted"):
+            self.mock_influx.reset_mock()
+            self.generator.save_program_influxdb(self._program(), data_type=data_type)
+            calls = [c[0] for c in self.mock_influx.method_calls]
+            self.assertEqual(calls, ["delete_points", "write_with_retry"])
+            bucket, start, stop, predicate = self.mock_influx.delete_points.call_args[0]
+            self.assertEqual(bucket, self.mock_influx.write_with_retry.call_args[1]["bucket"])
+            self.assertIn('program_date="2026-12-09"', predicate)
+            self.assertIn(f'data_type="{data_type}"', predicate)
+            self.assertTrue(start.timestamp() < 1796810400 < stop.timestamp())
+
+    def test_an_actual_write_deletes_nothing(self):
+        self.generator.save_program_influxdb(self._program(), data_type="actual")
+        self.mock_influx.delete_points.assert_not_called()
+        self.mock_influx.write_with_retry.assert_called_once()
+
+    def test_a_failed_delete_writes_nothing_and_raises(self):
+        self.mock_influx.delete_points.side_effect = RuntimeError("delete failed")
+        with self.assertRaises(RuntimeError):
+            self.generator.save_program_influxdb(self._program(), data_type="plan")
+        self.mock_influx.write_with_retry.assert_not_called()
+
+    def test_a_failed_write_after_the_delete_raises(self):
+        """The caller marks the plan as not in InfluxDB and the next run writes it."""
+        self.mock_influx.write_with_retry.side_effect = RuntimeError("write failed")
+        with self.assertRaises(RuntimeError):
+            self.generator.save_program_influxdb(self._program(), data_type="plan")
+        self.mock_influx.delete_points.assert_called_once()
+
     def test_save_program_influxdb_data_type_tag(self):
         """Test that data_type tag is set correctly."""
         program = {

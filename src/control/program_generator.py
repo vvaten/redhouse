@@ -443,7 +443,8 @@ class HeatingProgramGenerator:
         Save program to InfluxDB for Grafana visualization.
 
         Writes to load_control bucket with data_type tag to distinguish
-        between plan/actual/adjusted data.
+        between plan/actual/adjusted data. A plan or adjusted write first
+        deletes that series of the day, so a re-run leaves no stale points.
 
         Args:
             program: Program dict from generate_daily_program()
@@ -455,6 +456,10 @@ class HeatingProgramGenerator:
 
         try:
             bucket_name = self._get_bucket_name("influxdb_bucket_load_control", "load_control")
+            if data_type in program_influx.REPLACED_TYPES:
+                start, stop = program_influx.series_range(program_date)
+                predicate = program_influx.series_predicate(program_date, data_type)
+                self.influx.delete_points(bucket_name, start, stop, predicate)
             self.influx.write_with_retry(bucket=bucket_name, record=points)
             logger.info(f"Saved {len(points)} points to InfluxDB bucket '{bucket_name}'")
         except Exception as e:

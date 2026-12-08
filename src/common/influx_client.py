@@ -119,6 +119,15 @@ class InfluxClient:
                     raise
         raise last_error
 
+    def delete_points(
+        self, bucket: str, start: datetime.datetime, stop: datetime.datetime, predicate: str
+    ) -> None:
+        """Delete the points that match the predicate in [start, stop]; the
+        stop bound is inclusive. Raises on failure."""
+        self.client.delete_api().delete(
+            start=start, stop=stop, predicate=predicate, bucket=bucket, org=self.config.influxdb_org
+        )
+
     def write_point(
         self,
         measurement: str,
