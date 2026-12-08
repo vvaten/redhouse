@@ -159,6 +159,17 @@ air_quality:
     - {from_utc: "2026-01-19T07:00:00Z", location: main_entrance}
     - {from_utc: "2026-11-22T11:39:00Z", location: air_intake}
 
+airvisual_pro:
+  # The AirVisual Pro (office), read from its Samba share; the user and password are in .env
+  host: 192.168.1.11
+  share: airvisual
+  location: office
+  poll_interval_s: 60
+  stale_alert_s: 600
+  connection_timeout_s: 20
+  state_file: data/airvisual_pro_state.json
+  lock_file: data/airvisual_pro.lock
+
 hardware:
   pump_i2c_bus: 1
   pump_i2c_address: 0x10

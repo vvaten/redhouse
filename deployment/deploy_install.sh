@@ -156,7 +156,8 @@ systemctl restart redhouse-shelly-ht.service
 echo "[OK] Started redhouse-shelly-ht.service"
 
 # redhouse-airvisual-outdoor.service is installed above but not enabled: it
-# stays off until the owner's takeover by hand (deployment/README.md)
+# stays off until the owner's takeover by hand (deployment/README.md). So does
+# redhouse-airvisual-pro.service, until the Pro's login is in .env.
 
 # Runs once at boot; enabled, never started here
 systemctl enable redhouse-pump-restore.service

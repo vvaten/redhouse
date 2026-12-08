@@ -18,6 +18,7 @@ The system uses systemd services and timers to replace the old crontab-based sch
 | `redhouse-generate-program` | 15:06, retried hourly until 23:06 | Generate tomorrow's heating program |
 | `redhouse-execute-program` | Every 15 min (:00, :15, :30, :45) | Execute heating program commands (includes smart EVU cycling) |
 | `redhouse-airvisual-outdoor` | Long running | Poll the IQAir device API (every 2 min by day, 50 min by night) and store the AirVisual Outdoor readings |
+| `redhouse-airvisual-pro` | Long running | Read the new rows of the AirVisual Pro's values file on its Samba share every minute and store them |
 | `redhouse-shelly-ht` | Long running | Receive the Shelly H&T reports |
 
 The two long-running services have no timer. A production deploy starts one only
@@ -243,6 +244,27 @@ sudo deployment/deploy_production.sh        # starts it; it also stops and disab
 The import tool's `--delete-range` (dry run and `--write`) queries the bucket for an
 `airvisual_poll` point under 60 minutes old (the night poll interval and 10 minutes) and refuses if it finds one,
 so it works from any machine: stop the logger (production or staging) first, and wait an hour.
+
+## AirVisual Pro logger
+
+`redhouse-airvisual-pro` reads the Pro's `YYYYMM_AirVisual_values.txt` over Samba
+(`airvisual_pro.host` and `airvisual_pro.share` in `config/config.yaml`) and writes
+`airvisual_pro` points to `air_quality`. It keeps the file name and the byte offset in
+`data/airvisual_pro_state.json`, and follows the Pro's rotations (a clock change moves
+the files into `archiveN/`). It runs in production only: a deploy installs the unit and
+leaves it disabled, and `--start-all` leaves it off. A restart rereads at most the last
+chunk, and the rows are keyed by time.
+
+The login is `AIRVISUAL_PRO_SMB_USER` and `AIRVISUAL_PRO_SMB_PASSWORD` in the Pi's
+`.env`. `validate_env.py` does not require them, so a deploy does not wait for them: the
+service stops at start with the variable name when one is missing. Enable it once:
+
+```bash
+sudo systemctl enable --now redhouse-airvisual-pro.service
+```
+
+It mails once per 6 hours when no row was stored for 10 minutes. A first start with no
+position file reads the whole newest file, which is idempotent.
 
 ## Manual Service Management
 

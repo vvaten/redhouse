@@ -13,7 +13,8 @@
 #   sudo deployment/deploy_production.sh --now        # Deploy immediately
 #   sudo deployment/deploy_production.sh --start-all  # Start every timer and the
 #                                                     # services, but not the Outdoor
-#                                                     # logger: enable that by hand
+#                                                     # and Pro loggers: enable those
+#                                                     # by hand
 #   sudo deployment/deploy_production.sh --skip-ci-check  # Deploy a red CI
 
 set -e
@@ -177,7 +178,7 @@ verify_boot_units() {
 }
 
 # --start-all does not start these: their takeover is by hand (deployment/README.md)
-MANUAL_START_SERVICES=" redhouse-airvisual-outdoor "
+MANUAL_START_SERVICES=" redhouse-airvisual-outdoor redhouse-airvisual-pro "
 
 service_should_run() {
     case " $MIGRATED_SERVICES " in *" $1 "*) return 0 ;; esac
@@ -309,7 +310,7 @@ for arg in "$@"; do
             echo "ERROR: unknown option '$arg'"
             echo "Usage: $0 [--now] [--start-all] [--skip-ci-check]"
             echo "  --start-all starts every timer and long-running service except the Outdoor"
-            echo "  logger, which is enabled by hand"
+            echo "  and Pro loggers, which are enabled by hand"
             exit 1
             ;;
     esac
@@ -329,6 +330,7 @@ RUNNING_TIMERS=$(systemctl list-units --state=active --plain --no-legend \
 LONG_RUNNING=(
     "redhouse-shelly-ht"
     "redhouse-airvisual-outdoor"
+    "redhouse-airvisual-pro"
 )
 # These have a staging twin that shares their device: the twin goes first
 HAS_STAGING_TWIN=(

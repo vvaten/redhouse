@@ -16,6 +16,7 @@ pytz==2023.3
 # Hardware control
 smbus2==0.4.3  # I2C communication for heat pump control
 requests==2.31.0  # HTTP requests for Shelly relay control
+smbprotocol==1.16.0  # Samba reads of the AirVisual Pro; 1.17 needs Python 3.10, the Pi has 3.9
 
 # Testing
 pytest==8.3.4  # Compatible with Python 3.9+
