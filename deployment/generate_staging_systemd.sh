@@ -44,6 +44,15 @@ for src_file in "$SOURCE_DIR"/redhouse-*.service "$SOURCE_DIR"/redhouse-*.timer;
         -e 's|Description=RedHouse |Description=RedHouse Staging |g' \
         "$src_file" > "/etc/systemd/system/$staging_name"
 
+    # One Outdoor logger at a time: the staging unit stops the production one
+    # when it starts. The production unit names the staging one instead.
+    if [ "$staging_name" = "redhouse-staging-airvisual-outdoor.service" ]; then
+        sed -i \
+            -e 's|^Conflicts=.*|Conflicts=redhouse-airvisual-outdoor.service|' \
+            -e 's|^After=redhouse-staging-airvisual-outdoor.service$|After=redhouse-airvisual-outdoor.service|' \
+            "/etc/systemd/system/$staging_name"
+    fi
+
     # Staging must not share production's minute. Match any minute, not
     # a literal, or changing production silently stops the offset and
     # the two converge again. :10/15 is clear of every other job.

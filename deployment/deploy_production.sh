@@ -11,7 +11,9 @@
 # Usage:
 #   sudo deployment/deploy_production.sh              # Wait for safe window
 #   sudo deployment/deploy_production.sh --now        # Deploy immediately
-#   sudo deployment/deploy_production.sh --start-all  # Start every timer
+#   sudo deployment/deploy_production.sh --start-all  # Start every timer and the
+#                                                     # services, but not the Outdoor
+#                                                     # logger: enable that by hand
 #   sudo deployment/deploy_production.sh --skip-ci-check  # Deploy a red CI
 
 set -e
@@ -174,8 +176,12 @@ verify_boot_units() {
     return "$failed"
 }
 
+# --start-all does not start these: their takeover is by hand (deployment/README.md)
+MANUAL_START_SERVICES=" redhouse-airvisual-outdoor "
+
 service_should_run() {
-    [ "$START_ALL" = true ] || case " $MIGRATED_SERVICES " in *" $1 "*) true ;; *) false ;; esac
+    case " $MIGRATED_SERVICES " in *" $1 "*) return 0 ;; esac
+    [ "$START_ALL" = true ] && case "$MANUAL_START_SERVICES" in *" $1 "*) false ;; *) true ;; esac
 }
 
 # Exit 0 only if each long-running service is enabled/active or
@@ -201,6 +207,37 @@ verify_long_running() {
         fi
     done
     return "$failed"
+}
+
+# One logger at a time: Conflicts= stops the staging twin when this unit starts,
+# but a twin left enabled would start again at the next boot.
+retire_staging_twin() {
+    local twin="${1/redhouse-/redhouse-staging-}.service" candidate
+    for candidate in "${HAS_STAGING_TWIN[@]}"; do
+        if [ "$candidate" = "$1" ]; then
+            systemctl stop "$twin" 2>/dev/null || true
+            systemctl disable "$twin" 2>/dev/null || true
+            echo "  [OK] $twin stopped and disabled"
+        fi
+    done
+}
+
+# The shared folder of the Outdoor logger: its lock and its rate state. Its
+# path is read from config.yaml, the one place that names it.
+create_shared_dir() {
+    local shared_dir
+    shared_dir=$(sudo -u pi "$VENV_DIR/bin/python" -I -c \
+        'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["air_quality"]["shared_dir"])' \
+        "$DEPLOY_DIR/config/config.yaml")
+    case "$shared_dir" in
+        /*) ;;
+        *)
+            echo "[FAIL] air_quality.shared_dir '$shared_dir' in config.yaml is not absolute"
+            exit 1
+            ;;
+    esac
+    install -d -o pi -g pi "$shared_dir"
+    echo "[OK] $shared_dir"
 }
 
 # A fresh install has no earlier commit to go back to.
@@ -271,6 +308,8 @@ for arg in "$@"; do
         *)
             echo "ERROR: unknown option '$arg'"
             echo "Usage: $0 [--now] [--start-all] [--skip-ci-check]"
+            echo "  --start-all starts every timer and long-running service except the Outdoor"
+            echo "  logger, which is enabled by hand"
             exit 1
             ;;
     esac
@@ -289,6 +328,11 @@ RUNNING_TIMERS=$(systemctl list-units --state=active --plain --no-legend \
 # even one failing now: a deploy may be its fix.
 LONG_RUNNING=(
     "redhouse-shelly-ht"
+    "redhouse-airvisual-outdoor"
+)
+# These have a staging twin that shares their device: the twin goes first
+HAS_STAGING_TWIN=(
+    "redhouse-airvisual-outdoor"
 )
 MIGRATED_SERVICES=""
 for service in "${LONG_RUNNING[@]}"; do
@@ -497,6 +541,10 @@ fi
 mkdir -p /var/log/redhouse
 chown pi:pi /var/log/redhouse
 
+# --- Create the Outdoor logger's shared directory ---
+
+create_shared_dir
+
 # --- Install and restart systemd services ---
 
 echo ""
@@ -600,6 +648,7 @@ fi
 RESTARTED_SERVICES=0
 for service in "${LONG_RUNNING[@]}"; do
     if service_should_run "$service"; then
+        retire_staging_twin "$service"
         systemctl enable "$service.service" 2>/dev/null
         # A restart does not clear a start limit hit by an earlier attempt
         systemctl reset-failed "$service.service" 2>/dev/null || true

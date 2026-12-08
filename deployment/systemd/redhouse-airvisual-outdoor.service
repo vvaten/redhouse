@@ -1,0 +1,29 @@
+[Unit]
+Description=RedHouse AirVisual Outdoor Logger
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+# time-sync.target does not wait for NTP on the Pi: the logger drops call-log entries
+# from a wrong clock and logs a late call at its real time, to keep the rate limit
+# One logger at a time: staging and production share the rate limit of the device API
+Conflicts=redhouse-staging-airvisual-outdoor.service
+# Conflicts= does not order: a start waits for the twin's stop
+After=redhouse-staging-airvisual-outdoor.service
+# Give up after 5 failed starts in 2 minutes, so a bad config shows as failed
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+# Long running: polls the IQAir device API every 2 min by day, every 50 min by night
+Type=simple
+User=pi
+WorkingDirectory=/opt/redhouse
+EnvironmentFile=/opt/redhouse/.env
+ExecStart=/opt/redhouse/venv/bin/python -m src.data_collection.airvisual_outdoor
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=redhouse-airvisual-outdoor
+
+[Install]
+WantedBy=multi-user.target

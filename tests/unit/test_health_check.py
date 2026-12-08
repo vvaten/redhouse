@@ -188,10 +188,36 @@ class TestCheckSystemdServices:
         failures, _ = self._run({"is-enabled": "enabled", "is-active": "failed"})
         assert "Service redhouse-shelly-ht.service is enabled but failed" in failures
 
-    def test_staging_does_not_check_long_running_services(self):
-        """Staging installs none: the sensors report to production's port."""
+    def test_staging_checks_only_its_own_outdoor_logger(self):
+        """The Shelly sensors report to production's port, so staging has no receiver."""
         failures, _ = self._run({"is-enabled": "enabled", "is-active": "failed"}, "true")
-        assert not [f for f in failures if f.startswith("Service ")]
+        assert [f for f in failures if f.startswith("Service ")] == [
+            "Service redhouse-staging-airvisual-outdoor.service is enabled but failed"
+        ]
+
+    def test_staging_skips_a_disabled_outdoor_logger(self):
+        """Production's logger may own the device: a disabled staging one is a choice."""
+        failures, _ = self._run({"is-enabled": "disabled", "is-active": "inactive"}, "true")
+        assert failures == []
+
+    def test_a_failed_staging_logger_is_reported_though_it_is_not_enabled(self):
+        failures, _ = self._run(
+            {"is-enabled": "disabled", "is-active": "failed", "is-failed": "failed"}, "true"
+        )
+        assert [f for f in failures if f.startswith("Service ")] == [
+            "Service redhouse-staging-airvisual-outdoor.service is not enabled and failed"
+        ]
+
+    def test_production_does_not_report_a_disabled_failed_service(self):
+        """Only staging starts its logger without enabling it."""
+        failures, _ = self._run(
+            {"is-enabled": "disabled", "is-active": "failed", "is-failed": "failed"}
+        )
+        assert [f for f in failures if f.startswith("Service ")] == []
+
+    def test_production_checks_the_outdoor_logger(self):
+        failures, _ = self._run({"is-enabled": "enabled", "is-active": "failed"})
+        assert "Service redhouse-airvisual-outdoor.service is enabled but failed" in failures
 
     def test_enabled_and_active_is_clean(self):
         failures, warnings = self._run({"is-enabled": "enabled", "is-active": "active"})

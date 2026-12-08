@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Union
 
+# In shared_dir: the logger holds the lock for its life, and keeps its rate state
+LOCK_NAME = "outdoor.lock"
+STATE_NAME = "outdoor_state.json"
 LOCATIONS = ("main_entrance", "indoor", "air_intake")
 PHASE_MODES = ("sweep", "fixed")
 

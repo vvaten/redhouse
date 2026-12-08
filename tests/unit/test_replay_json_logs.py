@@ -1,15 +1,19 @@
 """Unit tests for JSON log replay utility."""
 
+import asyncio
 import datetime
+import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from src.common.json_logger import JSONDataLogger
 from src.tools.replay_json_logs import (
     _filter_logs_by_time,
     list_available_logs,
@@ -595,3 +599,74 @@ class TestMain:
                 result = main()
 
                 assert result == 1
+
+
+class TestAirvisualOutdoorSource:
+    """The logger's JSON log (current and historical.instant) goes back to InfluxDB."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "airvisual" / "device_1.json"
+
+    def _write_log(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        reply = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        kept = {
+            "current": reply["current"],
+            "historical": {"instant": reply["historical"]["instant"]},
+        }
+        JSONDataLogger("airvisual_outdoor").log_data(kept, metadata={"http_status": 200})
+        return JSONDataLogger("airvisual_outdoor").get_recent_logs()[0]
+
+    def _config(self):
+        section = {
+            "day_start_local": "07:00",
+            "day_end_local": "22:00",
+            "day_interval_s": 120,
+            "night_interval_s": 3000,
+            "sweep_interval_s": 125,
+            "phase_mode": "sweep",
+            "poll_second": 20,
+            "low_remaining": 3,
+            "low_remaining_wait_s": 300,
+            "backoff_429_s": [900],
+            "error_streak": 3,
+            "error_wait_s": 600,
+            "stale_alert_s": 600,
+            "http_timeout_s": 20,
+            "shared_dir": "/var/lib/redhouse-shared/airvisual_outdoor",
+            "locations": [{"from_utc": "2025-11-01T00:00:00Z", "location": "air_intake"}],
+        }
+        return SimpleNamespace(
+            air_quality_section=section,
+            influxdb_bucket_air_quality="air_quality_staging",
+            influxdb_org="org",
+        )
+
+    def test_the_minutes_are_written_again_to_the_air_quality_bucket(self, tmp_path, monkeypatch):
+        log_file = self._write_log(tmp_path, monkeypatch)
+        influx = Mock()
+        with patch("src.tools.replay_json_logs.get_config", return_value=self._config()):
+            with patch("src.data_collection.airvisual_outdoor.InfluxClient", return_value=influx):
+                assert asyncio.run(replay_log_file(log_file, "airvisual_outdoor")) is True
+        kwargs = influx.write_with_retry.call_args.kwargs
+        assert (kwargs["bucket"], kwargs["org"]) == ("air_quality_staging", "org")
+        lines = [point.to_line_protocol() for point in kwargs["record"]]
+        assert len(lines) == 60
+        assert all(
+            line.startswith("airvisual_outdoor,device=outdoor,location=air_intake ")
+            for line in lines
+        )
+
+    def test_a_dry_run_writes_nothing(self, tmp_path, monkeypatch):
+        log_file = self._write_log(tmp_path, monkeypatch)
+        with patch("src.data_collection.airvisual_outdoor.InfluxClient") as influx:
+            assert asyncio.run(replay_log_file(log_file, "airvisual_outdoor", dry_run=True))
+        influx.assert_not_called()
+
+    def test_a_log_that_is_not_a_reply_fails_and_writes_nothing(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        JSONDataLogger("airvisual_outdoor").log_data({"current": {}}, metadata={})
+        log_file = JSONDataLogger("airvisual_outdoor").get_recent_logs()[0]
+        with patch("src.tools.replay_json_logs.get_config", return_value=self._config()):
+            with patch("src.data_collection.airvisual_outdoor.InfluxClient") as influx:
+                assert asyncio.run(replay_log_file(log_file, "airvisual_outdoor")) is False
+        influx.assert_not_called()

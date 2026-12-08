@@ -62,6 +62,9 @@ COMPARE_LAGS_MIN = (-1, 0, 1)
 COMPARE_CHUNK = datetime.timedelta(days=7)
 MINUTE = datetime.timedelta(minutes=1)
 DELETE_STOP_MARGIN = datetime.timedelta(microseconds=1)
+POLL_MEASUREMENT = "airvisual_poll"
+# The logger polls every 50 min by night, so a running one wrote a poll point within this
+LOGGER_RECENT_MIN = 60
 
 
 class ExportError(Exception):
@@ -292,6 +295,22 @@ def write_rows(influx: InfluxClient, bucket: str, org: str, points: list) -> Non
         print(f"wrote {first + len(batch)} of {len(points)}")
 
 
+def check_no_logger(influx: InfluxClient, bucket: str) -> None:
+    """Refuse when a logger wrote an airvisual_poll point lately: it would
+    write the minutes a delete removes. Works from any machine."""
+    query = (
+        f'from(bucket: "{bucket}")'
+        f" |> range(start: -{LOGGER_RECENT_MIN}m)"
+        f' |> filter(fn: (r) => r._measurement == "{POLL_MEASUREMENT}")'
+        " |> last()"
+    )
+    if any(table.records for table in influx.query_with_retry(query)):
+        raise ExportError(
+            f"a logger is writing to {bucket}: stop it first "
+            f"(an {POLL_MEASUREMENT} point is under {LOGGER_RECENT_MIN} min old)"
+        )
+
+
 def check_delete_range(
     influx: InfluxClient,
     bucket: str,
@@ -387,6 +406,7 @@ def run(args: argparse.Namespace) -> int:
         delete_start = rows[0][0]
         delete_stop = min(rows[-1][0] + MINUTE, args.stop)
         influx = InfluxClient(config)
+        check_no_logger(influx, bucket)
         stored_count = check_delete_range(
             influx, bucket, delete_start, delete_stop, {minute for minute, _ in rows}
         )
