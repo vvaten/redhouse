@@ -31,6 +31,7 @@ class ConfigValidator:
         "emeters_5min",
         "analytics_15min",
         "analytics_1hour",
+        "air_quality",
     }
 
     # Test bucket patterns

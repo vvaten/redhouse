@@ -32,6 +32,10 @@ REQUIRED_KEYS = {
         "INFLUXDB_BUCKET_SOLAR_PREDICTION": "Solar yield prediction bucket",
         "INFLUXDB_BUCKET_NETWORK": "Network ping data bucket",
         "INFLUXDB_BUCKET_NETWORK_1HOUR": "Hourly network ping summary bucket",
+        "INFLUXDB_BUCKET_AIR_QUALITY": "Air quality (AirVisual) data bucket",
+    },
+    "air_quality_api": {
+        "AIRVISUAL_OUTDOOR_DEVICE_API": "IQAir device API URL of the AirVisual Outdoor (secret)",
     },
 }
 
@@ -51,6 +55,7 @@ PLACEHOLDER_PATTERNS = [
     "your-password-here",
     "your-api-key-here",
     "your-email@example.com",
+    "your-device-id-here",
 ]
 
 
