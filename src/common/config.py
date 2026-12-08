@@ -270,6 +270,10 @@ class Config:
         return dict(self._require_yaml("air_quality"))
 
     @property
+    def smoke_hold_section(self) -> dict:
+        return dict(self._require_yaml("smoke_hold"))
+
+    @property
     def airvisual_pro_section(self) -> dict:
         return dict(self._require_yaml("airvisual_pro"))
 

@@ -615,7 +615,7 @@ Tags:
 | Tag | Values | Description |
 |---|---|---|
 | `program_date` | YYYY-MM-DD | Date the program was generated for |
-| `load_id` | `geothermal_pump`, `garage_heater`, `ev_charger` | Which controllable load |
+| `load_id` | `geothermal_pump`, `garage_heater`, `ev_charger`, `ac_smoke` | Which controllable load; `ac_smoke` is the smoke hold of the AirVisual Outdoor logger (`dry_run`: `command` is always `NONE`, no `is_on` field) |
 | `data_type` | `plan`, `actual`, `adjusted` | Planned, executed, or adjusted data |
 
 Fields:

@@ -30,6 +30,13 @@ HELSINKI = pytz.timezone("Europe/Helsinki")
 # Not a real device URL; every log line and file is searched for it
 URL = "https://example.invalid/v2/secret-device-token-xyzzy"
 SECRET = "secret-device-token-xyzzy"
+SMOKE_HOLD_OFF = {
+    "mode": "off",
+    "state_file": "unused",
+    "min_hold_minutes": 15,
+    "release_minutes": 10,
+    "near_base_ug": 5.0,
+}
 SECTION = {
     "day_start_local": "07:00",
     "day_end_local": "22:00",
@@ -645,7 +652,10 @@ class TestStartup:
 def config_for(shared_dir):
     return SimpleNamespace(
         air_quality_section={**SECTION, "shared_dir": shared_dir},
+        smoke_hold_section={**SMOKE_HOLD_OFF, "state_file": str(Path(shared_dir) / "hold.json")},
         influxdb_bucket_air_quality="air_quality_test",
+        influxdb_bucket_load_control="load_control_test",
+        influxdb_bucket_shelly_em3_raw="shelly_em3_raw_test",
         influxdb_org="org",
         airvisual_outdoor_device_api=URL,
     )
