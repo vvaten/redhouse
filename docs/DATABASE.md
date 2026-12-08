@@ -385,6 +385,17 @@ Aggregate fields (sum across all three phases):
   for decreases > 10 kWh between consecutive readings.
 - Device URL configured via `SHELLY_EM3_URL` environment variable.
 
+**Measurement: `shelly_em3_relay`**
+
+The EM3 relay state, from the same `/status` answer as the energy point.
+The two are checked and written apart: a missing or malformed relay state
+writes no relay point, and bad energy data writes no energy point. Either
+fails the run, but the other point is still written.
+
+| Field | Type | Unit | Description |
+|---|---|---|---|
+| `relay0_on` | float | - | Relay 0 (the house ventilation), from `relays[0].ison`: 1.0 on, 0.0 off. Read only; the collector never switches the relay |
+
 ---
 
 ### Bucket: `emeters_5min`
@@ -676,6 +687,7 @@ Fingrid/FMI APIs            -[hourly]-> windpower bucket (measurement: windpower
 
 CheckWatt API               -[1 min]-> checkwatt (measurement: checkwatt)
 Shelly EM3 HTTP API         -[1 min]-> shelly_em3_emeters_raw (measurement: shelly_em3)
+                                       (measurement: shelly_em3_relay)
 
 checkwatt
   + shelly_em3_emeters_raw  -[5 min aggregation]-> emeters_5min (measurement: energy)

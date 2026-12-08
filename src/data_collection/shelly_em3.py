@@ -16,6 +16,8 @@ from src.common.trusted_http import trusted_session
 
 logger = setup_logger(__name__, "shelly_em3.log")
 
+RELAY_MEASUREMENT = "shelly_em3_relay"
+
 
 async def fetch_shelly_em3_status(device_url: str) -> Optional[dict]:
     """
@@ -108,19 +110,35 @@ def process_shelly_em3_data(status_data: dict) -> dict:
     return fields
 
 
-async def write_shelly_em3_to_influx(fields: dict, dry_run: bool = False) -> bool:
+def process_relay_state(status_data: dict) -> dict:
     """
-    Write Shelly EM3 data point to InfluxDB.
+    Read the relay state from the same Shelly EM3 status answer.
+
+    Relay 0 is the house ventilation. Read only: nothing here may switch it.
 
     Args:
-        fields: Processed fields dictionary
-        dry_run: If True, don't actually write to database
+        status_data: Raw status JSON from Shelly EM3
 
     Returns:
-        True if successful, False otherwise
+        Dictionary with the relay0_on field: 1.0 on, 0.0 off
     """
+    if not isinstance(status_data, dict) or "relays" not in status_data:
+        raise ValueError("Invalid Shelly EM3 data: relays is missing")
+    relays = status_data["relays"]
+    if not isinstance(relays, list) or not relays or not isinstance(relays[0], dict):
+        raise ValueError(f"Invalid Shelly EM3 data: relays is {relays!r}")
+    if "ison" not in relays[0]:
+        raise ValueError("Invalid Shelly EM3 data: relays[0].ison is missing")
+    ison = relays[0]["ison"]
+    if not isinstance(ison, bool):
+        raise ValueError(f"Invalid Shelly EM3 data: relays[0].ison is {ison!r}")
+    return {"relay0_on": 1.0 if ison else 0.0}
+
+
+async def _write_point(measurement: str, fields: dict, dry_run: bool) -> bool:
+    """Write one point to the Shelly EM3 raw bucket; True if successful."""
     if dry_run:
-        logger.info(f"DRY RUN: Would write Shelly EM3 data: {fields}")
+        logger.info(f"DRY RUN: Would write {measurement} data: {fields}")
         return True
 
     try:
@@ -133,15 +151,34 @@ async def write_shelly_em3_to_influx(fields: dict, dry_run: bool = False) -> boo
         # Write to shelly_em3_emeter_raw bucket
         bucket = config.influxdb_bucket_shelly_em3_raw
         influx_client.write_point(
-            bucket=bucket, measurement="shelly_em3", fields=fields, timestamp=timestamp
+            bucket=bucket, measurement=measurement, fields=fields, timestamp=timestamp
         )
 
-        logger.info(f"Wrote Shelly EM3 data to InfluxDB bucket '{bucket}'")
+        logger.info(f"Wrote {measurement} data to InfluxDB bucket '{bucket}'")
         return True
 
     except Exception as e:
-        logger.error(f"Failed to write Shelly EM3 data to InfluxDB: {e}")
+        logger.error(f"Failed to write {measurement} data to InfluxDB: {e}")
         return False
+
+
+async def write_shelly_em3_to_influx(fields: dict, dry_run: bool = False) -> bool:
+    """
+    Write Shelly EM3 data point to InfluxDB.
+
+    Args:
+        fields: Processed fields dictionary
+        dry_run: If True, don't actually write to database
+
+    Returns:
+        True if successful, False otherwise
+    """
+    return await _write_point("shelly_em3", fields, dry_run)
+
+
+async def write_relay_state_to_influx(fields: dict, dry_run: bool = False) -> bool:
+    """Write the relay state as its own point; True if successful."""
+    return await _write_point(RELAY_MEASUREMENT, fields, dry_run)
 
 
 async def collect_shelly_em3_data(dry_run: bool = False) -> int:
@@ -172,15 +209,23 @@ async def collect_shelly_em3_data(dry_run: bool = False) -> int:
     json_logger.log_data(status_data, metadata={"device_url": device_url})
     json_logger.cleanup_old_logs()
 
-    # Process data
+    # The energy data and the relay state are unrelated: a bad one must not drop the other
     try:
         fields = process_shelly_em3_data(status_data)
     except Exception as e:
         logger.error(f"Failed to process Shelly EM3 data: {e}")
-        return 1
+        success = False
+    else:
+        success = await write_shelly_em3_to_influx(fields, dry_run=dry_run)
 
-    # Write to InfluxDB
-    success = await write_shelly_em3_to_influx(fields, dry_run=dry_run)
+    try:
+        relay_fields = process_relay_state(status_data)
+    except ValueError as e:
+        logger.error(f"Failed to process Shelly EM3 relay state: {e}")
+        success = False
+    else:
+        relay_written = await write_relay_state_to_influx(relay_fields, dry_run=dry_run)
+        success = success and relay_written
 
     if success:
         logger.info("Shelly EM3 data collection completed successfully")

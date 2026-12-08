@@ -6,10 +6,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.data_collection import shelly_em3
 from src.data_collection.shelly_em3 import (
     collect_shelly_em3_data,
     fetch_shelly_em3_status,
+    process_relay_state,
     process_shelly_em3_data,
+    write_relay_state_to_influx,
     write_shelly_em3_to_influx,
 )
 
@@ -288,6 +291,39 @@ class TestShellyEM3DataCollection(unittest.TestCase):
         self.assertEqual(fields["phase3_net_total"], -400.0)  # 800 - 1200
         self.assertEqual(fields["net_total_energy"], -1600.0)  # 2300 - 3900
 
+    def test_energy_needs_no_relay_state(self):
+        """The energy fields do not depend on the relay state."""
+        status = dict(self.sample_status)
+        del status["relays"]
+
+        fields = process_shelly_em3_data(status)
+
+        self.assertEqual(len(fields), 25)
+        self.assertNotIn("relay0_on", fields)
+
+    def test_relay_state_follows_the_device_state(self):
+        """relay0_on is 1.0 when relays[0].ison is true and 0.0 when false."""
+        on = dict(self.sample_status, relays=[{"ison": True}])
+        off = dict(self.sample_status, relays=[{"ison": False}])
+
+        self.assertEqual(process_relay_state(on), {"relay0_on": 1.0})
+        self.assertEqual(process_relay_state(off), {"relay0_on": 0.0})
+
+    def test_relay_state_reads_only_relay_0(self):
+        status = dict(self.sample_status, relays=[{"ison": False}, {"ison": True}])
+
+        self.assertEqual(process_relay_state(status), {"relay0_on": 0.0})
+
+    def test_relay_state_missing_or_malformed_raises(self):
+        """A missing or odd relay state fails loud, with no default."""
+        missing = dict(self.sample_status)
+        del missing["relays"]
+        with self.assertRaises(ValueError):
+            process_relay_state(missing)
+        for bad in ([], "x", [5], [{}], [{"ison": "yes"}], [{"ison": None}], [{"ison": 1}]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                process_relay_state(dict(self.sample_status, relays=bad))
+
 
 # Async tests using pytest
 @pytest.mark.asyncio
@@ -312,6 +348,10 @@ async def test_fetch_shelly_em3_status_success():
         # Verify the result
         assert result == sample_status
         mock_session.get.assert_called_once()
+        assert mock_session.get.call_args[0][0] == "http://192.168.1.5/status"
+        # Read only: the collector never sends a command to the device
+        assert not mock_session.post.called
+        assert not mock_session.put.called
 
 
 @pytest.mark.asyncio
@@ -387,6 +427,8 @@ async def test_write_shelly_em3_to_influx_success():
 
             assert result is True
             mock_influx.write_point.assert_called_once()
+            # Every reader of the bucket filters on this name
+            assert mock_influx.write_point.call_args.kwargs["measurement"] == "shelly_em3"
 
 
 @pytest.mark.asyncio
@@ -434,15 +476,22 @@ async def test_collect_shelly_em3_data_success():
                 "total_returned": 100.0,
             }
         ]
-        * 3
+        * 3,
+        "relays": [{"ison": True}],
     }
 
     with patch.dict("os.environ", {"SHELLY_EM3_URL": "http://192.168.1.5"}):
         with patch("src.data_collection.shelly_em3.fetch_shelly_em3_status") as mock_fetch:
             with patch("src.data_collection.shelly_em3.write_shelly_em3_to_influx") as mock_write:
-                with patch(
-                    "src.data_collection.shelly_em3.JSONDataLogger"
-                ) as mock_json_logger_class:
+                with (
+                    patch(
+                        "src.data_collection.shelly_em3.write_relay_state_to_influx",
+                        new=AsyncMock(return_value=True),
+                    ),
+                    patch(
+                        "src.data_collection.shelly_em3.JSONDataLogger"
+                    ) as mock_json_logger_class,
+                ):
                     # Mock fetch to return valid data
                     mock_fetch.return_value = sample_status
 
@@ -520,15 +569,22 @@ async def test_collect_shelly_em3_data_write_fails():
                 "total_returned": 100.0,
             }
         ]
-        * 3
+        * 3,
+        "relays": [{"ison": True}],
     }
 
     with patch.dict("os.environ", {"SHELLY_EM3_URL": "http://192.168.1.5"}):
         with patch("src.data_collection.shelly_em3.fetch_shelly_em3_status") as mock_fetch:
             with patch("src.data_collection.shelly_em3.write_shelly_em3_to_influx") as mock_write:
-                with patch(
-                    "src.data_collection.shelly_em3.JSONDataLogger"
-                ) as mock_json_logger_class:
+                with (
+                    patch(
+                        "src.data_collection.shelly_em3.write_relay_state_to_influx",
+                        new=AsyncMock(return_value=True),
+                    ),
+                    patch(
+                        "src.data_collection.shelly_em3.JSONDataLogger"
+                    ) as mock_json_logger_class,
+                ):
                     # Mock fetch to succeed
                     mock_fetch.return_value = sample_status
 
@@ -558,15 +614,22 @@ async def test_collect_shelly_em3_data_dry_run():
                 "total_returned": 100.0,
             }
         ]
-        * 3
+        * 3,
+        "relays": [{"ison": True}],
     }
 
     with patch.dict("os.environ", {"SHELLY_EM3_URL": "http://192.168.1.5"}):
         with patch("src.data_collection.shelly_em3.fetch_shelly_em3_status") as mock_fetch:
             with patch("src.data_collection.shelly_em3.write_shelly_em3_to_influx") as mock_write:
-                with patch(
-                    "src.data_collection.shelly_em3.JSONDataLogger"
-                ) as mock_json_logger_class:
+                with (
+                    patch(
+                        "src.data_collection.shelly_em3.write_relay_state_to_influx",
+                        new=AsyncMock(return_value=True),
+                    ),
+                    patch(
+                        "src.data_collection.shelly_em3.JSONDataLogger"
+                    ) as mock_json_logger_class,
+                ):
                     # Mock fetch to return valid data
                     mock_fetch.return_value = sample_status
 
@@ -584,6 +647,112 @@ async def test_collect_shelly_em3_data_dry_run():
                     mock_write.assert_called_once()
                     call_args = mock_write.call_args
                     assert call_args[1]["dry_run"] is True
+
+
+@pytest.mark.asyncio
+async def test_write_relay_state_to_influx_uses_its_own_measurement():
+    with patch("src.data_collection.shelly_em3.get_config") as mock_get_config:
+        with patch("src.data_collection.shelly_em3.InfluxClient") as mock_influx_class:
+            mock_get_config.return_value = MagicMock(influxdb_bucket_shelly_em3_raw="raw")
+            mock_influx = mock_influx_class.return_value
+
+            assert await write_relay_state_to_influx({"relay0_on": 1.0}, dry_run=False)
+
+            kwargs = mock_influx.write_point.call_args.kwargs
+            assert (kwargs["bucket"], kwargs["measurement"]) == ("raw", "shelly_em3_relay")
+            assert kwargs["fields"] == {"relay0_on": 1.0}
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_writes_no_relay_point():
+    with patch("src.data_collection.shelly_em3.InfluxClient") as mock_influx_class:
+        assert await write_relay_state_to_influx({"relay0_on": 1.0}, dry_run=True)
+
+    mock_influx_class.assert_not_called()
+
+
+def _collect_with(status, relay_written=True, dry_run=False, energy_written=True):
+    """Run the collector on one status answer; returns the exit code and the writers."""
+    energy = AsyncMock(return_value=energy_written)
+    relay = AsyncMock(return_value=relay_written)
+    config = MagicMock(shelly_em3_url="http://192.0.2.10")
+    with (
+        patch("src.data_collection.shelly_em3.get_config", return_value=config),
+        patch(
+            "src.data_collection.shelly_em3.fetch_shelly_em3_status",
+            new=AsyncMock(return_value=status),
+        ),
+        patch("src.data_collection.shelly_em3.JSONDataLogger"),
+        patch("src.data_collection.shelly_em3.write_shelly_em3_to_influx", new=energy),
+        patch("src.data_collection.shelly_em3.write_relay_state_to_influx", new=relay),
+    ):
+        code = asyncio.run(collect_shelly_em3_data(dry_run=dry_run))
+    return code, energy, relay
+
+
+_EMETERS = [{"power": 100.0, "total": 1000.0, "total_returned": 100.0}] * 3
+
+
+def test_collect_writes_the_relay_state_as_its_own_point():
+    code, energy, relay = _collect_with({"emeters": _EMETERS, "relays": [{"ison": True}]})
+
+    assert code == 0
+    assert "relay0_on" not in energy.call_args[0][0]
+    relay.assert_called_once_with({"relay0_on": 1.0}, dry_run=False)
+
+
+def test_a_dry_run_reaches_the_relay_write():
+    status = {"emeters": _EMETERS, "relays": [{"ison": True}]}
+    code, energy, relay = _collect_with(status, dry_run=True)
+
+    assert code == 0
+    relay.assert_called_once_with({"relay0_on": 1.0}, dry_run=True)
+
+
+def test_a_bad_relay_state_keeps_the_energy_point_and_fails_the_run():
+    for relays in ({}, {"relays": [{"ison": "on"}]}):
+        with patch.object(shelly_em3.logger, "error") as log_error:
+            code, energy, relay = _collect_with(dict({"emeters": _EMETERS}, **relays))
+
+        assert code == 1, relays
+        energy.assert_called_once()
+        relay.assert_not_called()
+        assert "relay state" in log_error.call_args_list[0][0][0], relays
+
+
+def test_bad_energy_data_keeps_the_relay_point_and_fails_the_run():
+    for emeters in ([], _EMETERS[:2]):
+        status = {"emeters": emeters, "relays": [{"ison": True}]}
+        code, energy, relay = _collect_with(status)
+
+        assert code == 1, emeters
+        energy.assert_not_called()
+        relay.assert_called_once_with({"relay0_on": 1.0}, dry_run=False)
+
+
+def test_an_answer_that_is_no_object_fails_the_run():
+    for status in ([], 5):
+        code, energy, relay = _collect_with(status)
+
+        assert code == 1, status
+        energy.assert_not_called()
+        relay.assert_not_called()
+
+
+def test_a_failed_energy_write_still_writes_the_relay_point():
+    status = {"emeters": _EMETERS, "relays": [{"ison": False}]}
+    code, energy, relay = _collect_with(status, energy_written=False)
+
+    assert code == 1
+    relay.assert_called_once_with({"relay0_on": 0.0}, dry_run=False)
+
+
+def test_a_failed_relay_write_fails_the_run():
+    status = {"emeters": _EMETERS, "relays": [{"ison": False}]}
+    code, energy, relay = _collect_with(status, relay_written=False)
+
+    assert code == 1
+    energy.assert_called_once()
 
 
 def test_main():
