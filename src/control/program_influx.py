@@ -5,6 +5,31 @@ import datetime
 
 from influxdb_client import Point
 
+from src.common.local_time import HELSINKI
+
+# The series a program write replaces: the executor writes "actual" itself
+REPLACED_TYPES = ("plan", "adjusted")
+REPLACE_MARGIN_DAYS = 2
+
+
+def series_predicate(program_date: str, data_type: str) -> str:
+    """The delete predicate of one program's schedule points."""
+    datetime.date.fromisoformat(program_date)
+    if data_type not in REPLACED_TYPES:
+        raise ValueError(f"Only {REPLACED_TYPES} series are replaced, not {data_type!r}")
+    return (
+        f'_measurement="load_control" AND program_date="{program_date}" '
+        f'AND data_type="{data_type}"'
+    )
+
+
+def series_range(program_date: str) -> tuple:
+    """(start, stop) around the program's local day, with a margin of days."""
+    day = datetime.date.fromisoformat(program_date)
+    midnight = HELSINKI.localize(datetime.datetime.combine(day, datetime.time()))
+    margin = datetime.timedelta(days=REPLACE_MARGIN_DAYS)
+    return midnight - margin, midnight + datetime.timedelta(days=1) + margin
+
 
 def power_kw(command: str, load_power_kw: float) -> float:
     """The load's power while the command runs: its rating in ON, else 0."""

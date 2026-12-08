@@ -266,6 +266,26 @@ class Config:
         """The longest stretch without pump ON, in hours."""
         return float(self._require_yaml("heating.max_off_h"))
 
+    @property
+    def max_off_hard_h(self) -> float:
+        """The stretch without pump ON that no plan may pass, in hours."""
+        return float(self._require_yaml("heating.max_off_hard_h"))
+
+    @property
+    def gap_penalty_eur_per_h(self) -> float:
+        """Comfort cost of an OFF hour past max_off_h, in EUR."""
+        return float(self._require_yaml("heating.gap_penalty_eur_per_h"))
+
+    @property
+    def min_block_after_gap_quarters(self) -> int:
+        """The least ON run, in quarters, after max_off_h without heating."""
+        return int(self._require_yaml("heating.min_block_after_gap_quarters"))
+
+    @property
+    def max_shift_share(self) -> float:
+        """The share of the next day's quarters that may be heated before it."""
+        return float(self._require_yaml("heating.max_shift_share"))
+
     # Spot price configuration (from config.yaml)
     @property
     def spot_prices_config(self) -> dict[str, float]:

@@ -7,6 +7,7 @@ dicts with an epoch "timestamp", a "command" and "duration_minutes".
 
 import copy
 import datetime
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -21,6 +22,20 @@ QUARTER_H = 0.25
 
 
 @dataclass(frozen=True)
+class PlanRules:
+    """The rules beside max_off_h; the defaults keep none of them. max_off_hard_h:
+    the OFF limit no plan may pass (None: max_off_h); gap_penalty_eur_per_h:
+    comfort cost of an OFF hour past max_off_h; min_block_quarters: the
+    least ON run after max_off_h without heating; max_shift_share: the most
+    of the day's own quarters to place before it."""
+
+    max_off_hard_h: Optional[float] = None
+    gap_penalty_eur_per_h: float = 0.0
+    min_block_quarters: int = 1
+    max_shift_share: float = 1.0
+
+
+@dataclass(frozen=True)
 class Selection:
     runs: pd.DataFrame
     on_index: pd.DatetimeIndex
@@ -28,6 +43,9 @@ class Selection:
     free_cost_eur: float
     gap_kept: bool
     quarters: int
+    gap_penalty_eur: float = 0.0
+    shift_kept: bool = True
+    block_kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -45,7 +63,9 @@ class TodayPart:
 class Window:
     """Epoch [start, stop) to plan; carried: ON quarters of the day before
     that the window takes over; lead_on: ON quarters of the start's hour
-    before it; evu_from: start of an EVU block running into the window."""
+    before it; evu_from: start of an EVU block running into the window;
+    lead_run: (ON quarters of the run on at the start, OFF quarters before
+    that run), see run_before."""
 
     start: int
     stop: int
@@ -54,6 +74,7 @@ class Window:
     today: Optional[dict]
     lead_on: int = 0
     evu_from: Optional[int] = None
+    lead_run: tuple = (0, 0)
 
 
 def next_quarter(now: int) -> int:
@@ -80,7 +101,14 @@ def plan_window(day_start: int, day_stop: int, before: Optional[dict], load_id: 
         today=today,
         lead_on=len(on_quarters(entries, hour_start, start)),
         evu_from=running_evu_start(entries, start),
+        lead_run=run_before(entries, start, _midnight_before(day_start)),
     )
+
+
+def _midnight_before(day_start: int) -> int:
+    """Epoch of the local midnight that starts the day before day_start."""
+    day = datetime.datetime.fromtimestamp(day_start - 1, HELSINKI).date()
+    return int(HELSINKI.localize(datetime.datetime.combine(day, datetime.time())).timestamp())
 
 
 def moved_to_next_day(program: dict) -> int:
@@ -136,6 +164,22 @@ def last_on_end(entries: list, before: int) -> Optional[int]:
     return max(ends) if ends else None
 
 
+def run_before(entries: list, at: int, since: int) -> tuple:
+    """(ON quarters of the run that ends at at, OFF quarters before that run).
+    The entries start at since; with no ON before the run, the OFF count is
+    the quarters from since, the least it can be."""
+    on = on_quarters(entries, 0, at)
+    run = 0
+    while at - (run + 1) * QUARTER_S in on:
+        run += 1
+    if run == 0:
+        return 0, 0
+    run_start = at - run * QUARTER_S
+    earlier = [q for q in on if q < run_start]
+    last_end = max(earlier) + QUARTER_S if earlier else since
+    return run, max(0, run_start - last_end) // QUARTER_S
+
+
 def lead_off(last_end: Optional[int], start: int) -> int:
     """OFF quarters between the last ON and the window; 0 when unknown."""
     return 0 if last_end is None else max(0, (start - last_end) // QUARTER_S)
@@ -146,16 +190,45 @@ def hour_key(t: pd.Timestamp) -> pd.Timestamp:
 
 
 def select(
-    priorities: pd.DataFrame, n: int, caps: dict, max_off_h, lead: int, lead_on: int = 0
+    priorities: pd.DataFrame,
+    n: int,
+    caps: dict,
+    max_off_h,
+    lead: int,
+    lead_on: int = 0,
+    rules: PlanRules = PlanRules(),
+    day_start: Optional[int] = None,
+    day_quarters: int = 0,
+    carried: int = 0,
+    lead_run: tuple = (0, 0),
 ) -> Selection:
     """The window's ON quarters. priorities: one row per quarter, indexed by
     aware quarter start, heating_prio in EUR per hour of ON. caps: {hour
-    start: ON quarters allowed}, keyed as hour_key gives."""
+    start: ON quarters allowed}, keyed as hour_key gives. day_start (epoch),
+    day_quarters (the day's own quarters) and carried: with day_start, at
+    most carried + floor(max_shift_share * day_quarters) ON quarters fall
+    before it. lead_run: see Window. Without a rule-keeping plan the rules
+    drop, see qp.plan."""
     costs = list(priorities["heating_prio"] * QUARTER_H)
     hours = [hour_key(t) for t in priorities.index]
     max_off = None if max_off_h is None else int(round(max_off_h * 4))
-    chosen = qp.plan(costs, hours, caps, n, max_off, lead, lead_on=lead_on)
-    if max_off is None:
+    hard = None if rules.max_off_hard_h is None else int(round(rules.max_off_hard_h * 4))
+    shift = _shift_limit(priorities.index, day_start, day_quarters, carried, rules)
+    chosen = qp.plan(
+        costs,
+        hours,
+        caps,
+        n,
+        max_off,
+        lead,
+        lead_on=lead_on,
+        max_off_hard=hard,
+        gap_penalty=rules.gap_penalty_eur_per_h,
+        min_block=rules.min_block_quarters,
+        shift=shift,
+        lead_run=lead_run,
+    )
+    if max_off is None and shift is None:
         free = chosen
     else:
         free = qp.plan(costs, hours, caps, n, None, lead, lead_on=lead_on)
@@ -167,7 +240,22 @@ def select(
         free_cost_eur=_real_cost(free.on, costs),
         gap_kept=chosen.gap_kept,
         quarters=n,
+        gap_penalty_eur=chosen.gap_penalty,
+        shift_kept=chosen.shift_kept,
+        block_kept=chosen.block_kept,
     )
+
+
+def _shift_limit(
+    index: pd.Index, day_start: Optional[int], day_quarters: int, carried: int, rules
+) -> Optional[tuple]:
+    """(index of the day's first quarter, most ON quarters before it). A
+    retry after the day's quarters ran early has carried below 0."""
+    if day_start is None or rules.max_shift_share >= 1.0:
+        return None
+    first = int((index < pd.Timestamp(day_start, unit="s", tz="UTC")).sum())
+    share = int(math.floor(rules.max_shift_share * day_quarters + 1e-9))
+    return first, max(0, carried + share)
 
 
 def _real_cost(on: tuple, costs: list) -> float:

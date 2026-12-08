@@ -40,6 +40,25 @@ def test_on_quarters_and_the_last_on_end():
     assert qprog.lead_off(DAY_S - 4 * Q, DAY_S) == 4 and qprog.lead_off(None, DAY_S) == 0
 
 
+def test_the_run_before_a_time_and_the_gap_before_that_run():
+    entries = [_on(DAY_S - 20 * Q, 15), _on(DAY_S - 2 * Q, 30)]
+    since = DAY_S - 96 * Q
+    assert qprog.run_before(entries, DAY_S, since) == (2, 17)
+    assert qprog.run_before(entries, DAY_S - Q, since) == (1, 17)
+    assert qprog.run_before(entries, DAY_S - 3 * Q, since) == (0, 0)
+    # The first ON of the day: at least the quarters since the day began
+    assert qprog.run_before([_on(DAY_S - 2 * Q, 30)], DAY_S, since) == (2, 94)
+
+
+def test_a_first_run_of_the_day_counts_its_gap_from_midnight():
+    """15:00 is today's first ON: at 15:06 the run has 60 quarters OFF before it."""
+    at = DAY_S - 9 * 3600
+    w = qprog.plan_window(
+        DAY_S, DAY_S + 86400, _program([_on(at, 15)]), "geothermal_pump", at + 360
+    )
+    assert w.lead_run == (1, 60)
+
+
 def test_an_entry_without_a_duration_is_refused():
     with pytest.raises(ValueError):
         qprog.on_quarters([{"timestamp": 0, "command": "ON"}], 0, Q)
@@ -58,7 +77,7 @@ def test_the_window_knows_the_on_quarters_and_evu_before_it():
     start = DAY_S - 8 * 3600
     on_before = _program([_on(start, 60), _ale(start + 3600)])
     w = qprog.plan_window(DAY_S, DAY_S + 86400, on_before, "geothermal_pump", start + 360)
-    assert w.lead_on == 1 and w.evu_from is None
+    assert w.lead_on == 1 and w.evu_from is None and w.lead_run == (1, 64)
     evu = {"timestamp": start - 2 * 3600, "command": "EVU", "duration_minutes": 240}
     w2 = qprog.plan_window(DAY_S, DAY_S + 86400, _program([evu]), "geothermal_pump", start + 360)
     assert w2.evu_from == start - 2 * 3600 and w2.lead_on == 0
@@ -159,3 +178,80 @@ def test_revise_today_ends_a_block_running_over_the_start():
     assert schedule[1]["command"] == "ALE" and schedule[1]["timestamp"] == start
     same = qprog.revise_today(_program(old), "geothermal_pump", [_on(start, 30)], start)
     assert [e["command"] for e in same["loads"]["geothermal_pump"]["schedule"]] == ["ON", "ON"]
+
+
+def _selected(prices, n, rules, lead=0, day_start=None, day_quarters=0, carried=0, max_off=2.0):
+    pr = _priorities(prices)
+    caps = {qprog.hour_key(t): 4 for t in pr.index}
+    return qprog.select(pr, n, caps, max_off, lead, 0, rules, day_start, day_quarters, carried), pr
+
+
+def test_select_with_the_default_rules_is_the_plain_hard_limit():
+    prices = [0.05] * 8 + [0.30] * 24 + [0.05] * 8
+    plain, _ = _selected(prices, 8, qprog.PlanRules())
+    same, _ = _selected(prices, 8, qprog.PlanRules(2.0, 0.0, 1, 1.0))
+    assert list(plain.on_index) == list(same.on_index)
+    assert plain.gap_penalty_eur == 0.0 and plain.shift_kept
+
+
+def test_select_limits_the_share_of_the_later_day_placed_before_it():
+    """Hours 0-3 are cheap, hours 4-7 dear; the day starts at hour 4 with 8
+    own quarters: share 0.5 lets 4 of them, plus the 1 carried, go early."""
+    prices = [0.05] * 16 + [0.30] * 16
+    pr = _priorities(prices)
+    day_start = int(pr.index[16].timestamp())
+    rules = qprog.PlanRules(max_shift_share=0.5)
+    sel, _ = _selected(prices, 9, rules, 0, day_start, 8, 1, None)
+    assert sum(1 for t in sel.on_index if t.timestamp() < day_start) == 5
+    free, _ = _selected(prices, 9, qprog.PlanRules(), 0, day_start, 8, 1, None)
+    assert sum(1 for t in free.on_index if t.timestamp() < day_start) == 9
+    assert sel.cost_eur > free.cost_eur
+
+
+def test_select_allows_no_early_quarter_when_the_day_already_ran_more_than_its_share():
+    """A retry after 4 of the day's quarters ran tonight: carried is -4."""
+    prices = [0.05] * 16 + [0.30] * 16
+    pr = _priorities(prices)
+    day_start = int(pr.index[16].timestamp())
+    sel, _ = _selected(prices, 2, qprog.PlanRules(max_shift_share=0.5), 0, day_start, 6, -4, None)
+    assert len(sel.on_index) == 2 and sel.shift_kept
+    assert all(t.timestamp() >= day_start for t in sel.on_index)
+
+
+def test_select_counts_the_quarter_at_midnight_as_the_days_own():
+    """The day's first quarter is the cheapest; it does not use the early share."""
+    prices = [0.05] * 16 + [0.01] + [0.30] * 15
+    pr = _priorities(prices)
+    day_start = int(pr.index[16].timestamp())
+    sel, _ = _selected(prices, 9, qprog.PlanRules(max_shift_share=0.5), 0, day_start, 8, 1, None)
+    assert sum(1 for t in sel.on_index if t.timestamp() < day_start) == 5
+    assert pr.index[16] in sel.on_index
+
+
+def test_the_shift_share_of_a_float_product_is_not_cut_short():
+    index = pd.date_range(pd.Timestamp(DAY), periods=8, freq="15min")
+    rules = qprog.PlanRules(max_shift_share=0.29)
+    assert qprog._shift_limit(index, int(index[4].timestamp()), 100, 0, rules) == (4, 29)
+
+
+def test_select_rounds_the_shift_share_down():
+    """Share 0.5 of 7 own quarters lets 3 of them go early, not 4."""
+    prices = [0.05] * 16 + [0.30] * 16
+    pr = _priorities(prices)
+    day_start = int(pr.index[16].timestamp())
+    sel, _ = _selected(prices, 7, qprog.PlanRules(max_shift_share=0.5), 0, day_start, 7, 0, None)
+    assert sum(1 for t in sel.on_index if t.timestamp() < day_start) == 3
+
+
+def test_select_ignores_the_shift_share_without_a_day_start():
+    prices = [0.05] * 16 + [0.30] * 16
+    sel, _ = _selected(prices, 9, qprog.PlanRules(max_shift_share=0.0), max_off=None)
+    assert len(sel.on_index) == 9 and sel.shift_kept
+
+
+def test_select_reports_the_gap_penalty_apart_from_the_energy_cost():
+    prices = [0.05] + [0.30] * 30 + [0.05]
+    rules = qprog.PlanRules(max_off_hard_h=6.0, gap_penalty_eur_per_h=0.5)
+    sel, _ = _selected(prices, 2, rules)
+    assert sel.gap_kept and sel.gap_penalty_eur > 0.0
+    assert sel.cost_eur == pytest.approx(sum(sel.runs["cost_eur"]))

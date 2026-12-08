@@ -101,6 +101,22 @@ class TestInfluxClientInit:
 class TestWritePoint:
     """Tests for write_point method."""
 
+    def test_delete_points_passes_the_range_predicate_bucket_and_org(
+        self, mock_config, mock_influx_client_module, mock_config_validator
+    ):
+        client = InfluxClient(mock_config)
+        start = datetime.datetime(2026, 12, 7, tzinfo=datetime.timezone.utc)
+        stop = datetime.datetime(2026, 12, 12, tzinfo=datetime.timezone.utc)
+        client.delete_points("load_control_test", start, stop, 'data_type="plan"')
+        delete = client.client.delete_api.return_value.delete
+        delete.assert_called_once_with(
+            start=start,
+            stop=stop,
+            predicate='data_type="plan"',
+            bucket="load_control_test",
+            org="test-org",
+        )
+
     def test_write_point_basic(self, mock_config, mock_influx_client_module, mock_config_validator):
         """Test basic write_point operation."""
         client = InfluxClient(mock_config)

@@ -571,6 +571,60 @@ class TestInfluxDBSaving(unittest.TestCase):
         # A naive time is shifted only where local time is not UTC, so check the cause too
         self.assertIsNotNone(points[1]._time.tzinfo)
 
+    def _program(self) -> dict:
+        return {
+            "program_date": "2026-12-09",
+            "input_parameters": {"avg_temperature_c": -5.2},
+            "planning_results": {
+                "total_heating_hours_needed": 1.0,
+                "total_heating_intervals_planned": 1,
+                "total_evu_off_intervals": 0,
+                "estimated_total_cost_eur": 0.5,
+                "cheapest_interval_price": 3.0,
+                "most_expensive_interval_price": 3.0,
+                "average_heating_price": 3.0,
+            },
+            "loads": {
+                "geothermal_pump": {
+                    "power_kw": 3.0,
+                    "schedule": [
+                        {"timestamp": 1796810400, "command": "ON", "duration_minutes": 60}
+                    ],
+                }
+            },
+        }
+
+    def test_a_plan_write_first_deletes_the_days_old_series(self):
+        """A re-run must not leave the ON points the new program dropped."""
+        for data_type in ("plan", "adjusted"):
+            self.mock_influx.reset_mock()
+            self.generator.save_program_influxdb(self._program(), data_type=data_type)
+            calls = [c[0] for c in self.mock_influx.method_calls]
+            self.assertEqual(calls, ["delete_points", "write_with_retry"])
+            bucket, start, stop, predicate = self.mock_influx.delete_points.call_args[0]
+            self.assertEqual(bucket, self.mock_influx.write_with_retry.call_args[1]["bucket"])
+            self.assertIn('program_date="2026-12-09"', predicate)
+            self.assertIn(f'data_type="{data_type}"', predicate)
+            self.assertTrue(start.timestamp() < 1796810400 < stop.timestamp())
+
+    def test_an_actual_write_deletes_nothing(self):
+        self.generator.save_program_influxdb(self._program(), data_type="actual")
+        self.mock_influx.delete_points.assert_not_called()
+        self.mock_influx.write_with_retry.assert_called_once()
+
+    def test_a_failed_delete_writes_nothing_and_raises(self):
+        self.mock_influx.delete_points.side_effect = RuntimeError("delete failed")
+        with self.assertRaises(RuntimeError):
+            self.generator.save_program_influxdb(self._program(), data_type="plan")
+        self.mock_influx.write_with_retry.assert_not_called()
+
+    def test_a_failed_write_after_the_delete_raises(self):
+        """The caller marks the plan as not in InfluxDB and the next run writes it."""
+        self.mock_influx.write_with_retry.side_effect = RuntimeError("write failed")
+        with self.assertRaises(RuntimeError):
+            self.generator.save_program_influxdb(self._program(), data_type="plan")
+        self.mock_influx.delete_points.assert_called_once()
+
     def test_save_program_influxdb_data_type_tag(self):
         """Test that data_type tag is set correctly."""
         program = {
@@ -657,6 +711,10 @@ class TestGenerateDailyProgram(unittest.TestCase):
         self.mock_config.load_budget_section = {"enabled": False, **BUDGET_VALUES}
         self.mock_config.hot_water_section = HOT_WATER_OFF
         self.mock_config.max_off_h = 8.0
+        self.mock_config.max_off_hard_h = 8.0
+        self.mock_config.gap_penalty_eur_per_h = 0.0
+        self.mock_config.min_block_after_gap_quarters = 1
+        self.mock_config.max_shift_share = 1.0
         self.program_dir = tempfile.TemporaryDirectory()
         self.mock_data_fetcher = MagicMock()
         self.mock_heating_curve = MagicMock()
@@ -681,6 +739,21 @@ class TestGenerateDailyProgram(unittest.TestCase):
 
     def tearDown(self):
         self.program_dir.cleanup()
+
+    def test_the_plan_rules_come_from_the_config(self):
+        self.mock_config.max_off_hard_h = 12.0
+        self.mock_config.gap_penalty_eur_per_h = 0.02
+        self.mock_config.min_block_after_gap_quarters = 2
+        self.mock_config.max_shift_share = 0.5
+        with (
+            patch("src.control.program_generator.get_config", return_value=self.mock_config),
+            patch("src.control.program_generator.InfluxClient"),
+            patch("src.control.program_generator.HeatingDataFetcher"),
+            patch("src.control.program_generator.HeatingCurve"),
+            patch("src.control.program_generator.HeatingOptimizer"),
+        ):
+            generator = HeatingProgramGenerator(program_dir=self.program_dir.name)
+        self.assertEqual(generator.rules, qprog.PlanRules(12.0, 0.02, 2, 0.5))
 
     def test_generate_daily_program_empty_data(self):
         """Test error handling when no data is available."""
@@ -809,6 +882,76 @@ class TestGenerateDailyProgram(unittest.TestCase):
         again, revised_again = self._plan_at(path, revised)
         total = sum(e["duration_minutes"] for e in self._on(revised_again) + self._on(again))
         self.assertEqual(total, 540)
+
+    def test_the_shift_share_from_the_config_limits_the_quarters_placed_tonight(self):
+        """Tonight (16:15 to 24:00) is cheaper than tomorrow: with share 0.5
+        at most 4 carried + 16 of tomorrow's 32 quarters are ON tonight."""
+        priorities = self._tomorrow(from_today_hour=16)
+        tonight_rows = priorities.index.date == helsinki_date(0)
+        cheap = priorities.copy()
+        cheap.loc[tonight_rows, ["heating_prio", "price_total"]] /= 9.0
+        self.mock_optimizer.calculate_heating_priorities.return_value = cheap
+        self.generator.rules = qprog.PlanRules(max_off_hard_h=8.0, max_shift_share=0.5)
+        today = helsinki_date(0)
+        schedule = [
+            {"timestamp": self._today_at(h), "command": c, "duration_minutes": m, "local_time": ""}
+            for h, c, m in ((22, "ON", 60), (23, "ALE", None))
+        ]
+        program = {
+            "version": "2.0.0",
+            "program_date": today.isoformat(),
+            "loads": {"geothermal_pump": {"schedule": schedule}},
+        }
+        path = program_path(today, self.program_dir.name)
+        write_json(path, program)
+        tomorrow, revised = self._plan_at(path, program)
+        tonight = sum(e["duration_minutes"] for e in self._on(revised)) // 15
+        later = sum(e["duration_minutes"] for e in self._on(tomorrow)) // 15
+        self.assertEqual(tonight, 4 + 16)
+        self.assertEqual(tonight + later, 36)
+        self.assertTrue(tomorrow["planning_results"]["shift_limit_kept"])
+
+    def test_a_lone_quarter_on_at_the_window_start_after_a_long_gap_goes_on(self):
+        """ON 06:00 and 16:00 a quarter each; at 16:06 the dear 16:15 must
+        follow 16:00, as the 30 min block after 9.75 h OFF needs it."""
+        self._tomorrow(from_today_hour=16)
+        self.generator.max_off_h = 8.0
+        self.generator.rules = qprog.PlanRules(max_off_hard_h=8.0, min_block_quarters=2)
+        today = helsinki_date(0)
+        schedule = [
+            {"timestamp": self._today_at(h), "command": c, "duration_minutes": m, "local_time": ""}
+            for h, c, m in ((6, "ON", 15), (16, "ON", 15))
+        ]
+        program = {
+            "version": "2.0.0",
+            "program_date": today.isoformat(),
+            "loads": {"geothermal_pump": {"schedule": schedule}},
+        }
+        path = program_path(today, self.program_dir.name)
+        tomorrow, revised = self._plan_at(path, program)
+        starts = [e["timestamp"] for e in self._on(revised)]
+        self.assertIn(self._today_at(16) + 900, starts)
+        results = tomorrow["planning_results"]
+        self.assertTrue(results["min_block_kept"] and results["shift_limit_kept"])
+
+    def test_the_planning_results_report_the_rules_kept_and_the_penalty(self):
+        selection = qprog.Selection(
+            runs=pd.DataFrame(),
+            on_index=pd.DatetimeIndex([]),
+            cost_eur=1.5,
+            free_cost_eur=1.25,
+            gap_kept=True,
+            quarters=4,
+            gap_penalty_eur=0.123,
+            shift_kept=False,
+            block_kept=True,
+        )
+        window = qprog.Window(start=0, stop=3600, carried=2, lead=0, today=None)
+        results = self.generator._comfort_results(selection, window)
+        self.assertEqual(results["gap_penalty_eur"], 0.12)
+        self.assertEqual((results["gap_limit_kept"], results["shift_limit_kept"]), (True, False))
+        self.assertTrue(results["min_block_kept"])
+        self.assertEqual(results["comfort_cost_eur"], 0.25)
 
     @staticmethod
     def _on(program: dict) -> list:

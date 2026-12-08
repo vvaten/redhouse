@@ -18,6 +18,20 @@ heating:
   # The longest stretch without pump ON, also across midnight (design 12)
   max_off_h: 8
 
+  # max_off_h is a soft limit: each OFF hour past it costs this many EUR of
+  # comfort, up to max_off_hard_h, which no plan may pass. Hard = soft and
+  # penalty 0 keep the old hard limit.
+  max_off_hard_h: 12
+  gap_penalty_eur_per_h: 0.02
+
+  # The least ON run, in quarters, that starts after max_off_h without
+  # heating. 1 allows a lone quarter.
+  min_block_after_gap_quarters: 2
+
+  # The most of the next day's own quarters to heat before its midnight.
+  # 1.0 is no limit. Used only when the plan holds the rest of today.
+  max_shift_share: 0.5
+
 garage:
   # One heater per relay: .185 drives 1.07 kW on L3, .186 1.06 kW on L1
   relay_urls: [http://192.168.1.185/relay/0, http://192.168.1.186/relay/0]
