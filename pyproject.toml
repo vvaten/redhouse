@@ -80,5 +80,6 @@ module = [
     "influxdb_client",
     "influxdb_client.*",
     "fmiopendata.*",
+    "smbclient",
 ]
 ignore_missing_imports = true

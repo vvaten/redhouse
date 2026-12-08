@@ -30,7 +30,11 @@ DISK_CRITICAL_PERCENT = 90
 # Oneshot services that run at boot, with no timer to watch
 BOOT_SERVICES = ["redhouse-pump-restore"]
 # Long-running services of production
-LONG_RUNNING_SERVICES = ["redhouse-shelly-ht", "redhouse-airvisual-outdoor"]
+LONG_RUNNING_SERVICES = [
+    "redhouse-shelly-ht",
+    "redhouse-airvisual-outdoor",
+    "redhouse-airvisual-pro",
+]
 # Staging installs only this one: the Shelly sensors report to production's port
 STAGING_LONG_RUNNING_SERVICES = ["redhouse-airvisual-outdoor"]
 

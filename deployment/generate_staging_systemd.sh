@@ -31,6 +31,10 @@ for src_file in "$SOURCE_DIR"/redhouse-*.service "$SOURCE_DIR"/redhouse-*.timer;
     if [ "$filename" = "redhouse-shelly-ht.service" ]; then
         continue
     fi
+    # The Pro logger runs in production only: its position file follows the Pro's files
+    if [ "$filename" = "redhouse-airvisual-pro.service" ]; then
+        continue
+    fi
     # redhouse-temperature.service -> redhouse-staging-temperature.service
     staging_name="${filename/redhouse-/redhouse-staging-}"
 

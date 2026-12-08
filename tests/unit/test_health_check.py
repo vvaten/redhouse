@@ -219,6 +219,14 @@ class TestCheckSystemdServices:
         failures, _ = self._run({"is-enabled": "enabled", "is-active": "failed"})
         assert "Service redhouse-airvisual-outdoor.service is enabled but failed" in failures
 
+    def test_production_checks_the_pro_logger(self):
+        failures, _ = self._run({"is-enabled": "enabled", "is-active": "failed"})
+        assert "Service redhouse-airvisual-pro.service is enabled but failed" in failures
+
+    def test_staging_does_not_check_the_pro_logger(self):
+        failures, _ = self._run({"is-enabled": "enabled", "is-active": "failed"}, "true")
+        assert not [f for f in failures if "airvisual-pro" in f]
+
     def test_enabled_and_active_is_clean(self):
         failures, warnings = self._run({"is-enabled": "enabled", "is-active": "active"})
         assert failures == []

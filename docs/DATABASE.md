@@ -704,7 +704,7 @@ HeatingProgramGenerator     -> load_control (measurements: load_control, load_co
 | `INFLUXDB_BUCKET_WINDPOWER` | `windpower` | New only | Wind power production/forecasts |
 | `INFLUXDB_BUCKET_LOAD_CONTROL` | `load_control` | New only | Heating program schedules |
 | `INFLUXDB_BUCKET_SOLAR_PREDICTION` | `solar_prediction` | New only | Hourly solar yield prediction |
-| `INFLUXDB_BUCKET_AIR_QUALITY` | `air_quality` | New only | AirVisual Outdoor 1-min readings (`airvisual_outdoor`) and one `airvisual_poll` point per API call |
+| `INFLUXDB_BUCKET_AIR_QUALITY` | `air_quality` | New only | AirVisual Outdoor 1-min readings (`airvisual_outdoor`), one `airvisual_poll` point per API call, and AirVisual Pro 10 s rows (`airvisual_pro`) |
 
 For integration tests append `_test` to each bucket name and create them as
 described in the README.

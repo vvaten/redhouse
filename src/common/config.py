@@ -210,6 +210,15 @@ class Config:
     def airvisual_outdoor_device_api(self) -> str:
         return self._require_env("AIRVISUAL_OUTDOOR_DEVICE_API")
 
+    # The Samba login of the AirVisual Pro; the password is never logged
+    @property
+    def airvisual_pro_smb_user(self) -> str:
+        return self._require_env("AIRVISUAL_PRO_SMB_USER")
+
+    @property
+    def airvisual_pro_smb_password(self) -> str:
+        return self._require_env("AIRVISUAL_PRO_SMB_PASSWORD")
+
     # Hardware configuration (from config.yaml)
     @property
     def pump_i2c_bus(self) -> int:
@@ -259,6 +268,10 @@ class Config:
     @property
     def air_quality_section(self) -> dict:
         return dict(self._require_yaml("air_quality"))
+
+    @property
+    def airvisual_pro_section(self) -> dict:
+        return dict(self._require_yaml("airvisual_pro"))
 
     # Heating configuration (from config.yaml)
     @property

@@ -830,7 +830,7 @@ class TestOutdoorLoggerService:
     def test_the_generator_still_skips_only_the_shelly_receiver(self):
         text = GENERATOR.read_text(encoding="utf-8")
         skipped = re.findall(r'"\$filename" = "([^"]+)"', text)
-        assert skipped == ["redhouse-shelly-ht.service"]
+        assert skipped == ["redhouse-shelly-ht.service", "redhouse-airvisual-pro.service"]
 
     def test_the_generator_leaves_the_shared_dir_alone(self, tmp_path):
         """The path sits outside /opt/redhouse, so both loggers share one folder."""
@@ -1050,3 +1050,44 @@ class TestStartAllLeavesTheOutdoorLogger:
 
     def test_the_usage_text_says_so(self):
         assert "except the Outdoor" in self.TEXT.split("# --- Parse arguments ---")[1]
+
+
+PRO = "redhouse-airvisual-pro"
+PRO_UNIT = REPO / "deployment" / "systemd" / f"{PRO}.service"
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+class TestProLoggerService:
+    """The Pro logger is long running, in production only, and enabled by hand."""
+
+    def test_production_deploy_lists_it_as_long_running_without_a_staging_twin(self):
+        text = PRODUCTION_DEPLOY.read_text(encoding="utf-8")
+        assert PRO in _list(text, "LONG_RUNNING")
+        assert PRO not in _list(text, "HAS_STAGING_TWIN")
+
+    def test_start_all_does_not_start_it_but_an_enabled_one_restarts(self):
+        helper = TestStartAllLeavesTheOutdoorLogger()
+        assert helper._should_run(PRO, "true", "") == 1
+        assert helper._should_run(PRO, "false", f" {PRO} ") == 0
+
+    def test_a_fresh_install_does_not_enable_or_start_it(self):
+        text = INSTALL.read_text(encoding="utf-8")
+        assert not re.search(rf"systemctl (enable|start|restart)[^\n]*{PRO}", text)
+
+    def test_the_unit_runs_the_module_as_pi_from_the_repository(self):
+        text = PRO_UNIT.read_text(encoding="utf-8")
+        assert _values(text, "ExecStart") == [
+            "/opt/redhouse/venv/bin/python -m src.data_collection.airvisual_pro"
+        ]
+        assert _values(text, "User") == ["pi"]
+        assert _values(text, "EnvironmentFile") == ["/opt/redhouse/.env"]
+        assert _values(text, "Restart") == ["always"]
+        assert _values(text, "SyslogIdentifier") == [PRO]
+
+    def test_the_generator_makes_no_staging_unit_of_it(self):
+        text = GENERATOR.read_text(encoding="utf-8")
+        assert f'"$filename" = "{PRO}.service"' in text
+
+    def test_the_unit_has_no_conflict_with_a_staging_unit(self):
+        """Two Samba readers are harmless."""
+        assert _values(PRO_UNIT.read_text(encoding="utf-8"), "Conflicts") == []
