@@ -91,6 +91,22 @@ def test_hot_water_annotations_show_only_on_the_hot_water_panel(name):
 
 
 @pytest.mark.parametrize("name", sorted(PREDICTION_BUCKET))
+def test_the_heating_schedule_shows_a_days_replan_in_place_of_its_plan(name):
+    """The executor follows the re-plan, which is stored as "adjusted"."""
+    query = _target(_panels(name)["Heating Schedule (Geothermal Pump)"], "A")["query"]
+    bucket = LOAD_CONTROL_BUCKET[name]
+    assert query.count(f'from(bucket: "{bucket}")') == 2
+    assert 'r["data_type"] == "plan" or r["data_type"] == "adjusted"' in query
+    wider = "range(start: date.sub(d: 1d, from: v.timeRangeStart), "
+    wider += "stop: date.add(d: 1d, to: v.timeRangeStop))"
+    assert wider in query
+    assert 'r["load_id"] == "geothermal_pump" and r["data_type"] == "adjusted"' in query
+    assert '|> distinct(column: "program_date")' in query
+    shown = 'r["data_type"] == "adjusted" or not contains(value: r["program_date"], '
+    assert shown + "set: adjustedDays)" in query
+
+
+@pytest.mark.parametrize("name", sorted(PREDICTION_BUCKET))
 def test_a_bucket_is_picked_by_the_past_part_of_the_range(name):
     """Only the past holds data; with now/d+2d the full range is 3 days."""
     tiered = 0
