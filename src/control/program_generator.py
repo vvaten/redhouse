@@ -31,6 +31,12 @@ logger = setup_logger(__name__)
 CAP_STATE = Path(__file__).resolve().parents[2] / "data" / "power_cap_state.json"
 
 
+def _day_start(program_date: datetime.datetime) -> int:
+    """Epoch of the program day's local midnight."""
+    local = HELSINKI.localize(datetime.datetime.combine(program_date.date(), datetime.time()))
+    return int(local.timestamp())
+
+
 class HeatingProgramGenerator:
     """
     Generate daily heating programs optimized for cost and comfort.
@@ -62,6 +68,12 @@ class HeatingProgramGenerator:
         self.program_dir = program_dir
         settings: Any = self.config
         self.max_off_h = float(settings.max_off_h)
+        self.rules = qprog.PlanRules(
+            max_off_hard_h=float(settings.max_off_hard_h),
+            gap_penalty_eur_per_h=float(settings.gap_penalty_eur_per_h),
+            min_block_quarters=int(settings.min_block_after_gap_quarters),
+            max_shift_share=float(settings.max_shift_share),
+        )
         self.today_part: Optional[qprog.TodayPart] = None
         self.influx = InfluxClient(self.config)
         self.data_fetcher = HeatingDataFetcher()
@@ -103,8 +115,21 @@ class HeatingProgramGenerator:
         priorities = self._window_priorities(df, window)
         hours = sorted({qprog.hour_key(t) for t in priorities.index})
         caps = hour_caps(hours, self.config, CAP_STATE)
-        n = int(round(hours_to_heat * 4)) + window.carried
-        selection = qprog.select(priorities, n, caps, self.max_off_h, window.lead, window.lead_on)
+        day_quarters = int(round(hours_to_heat * 4))
+        n = day_quarters + window.carried
+        selection = qprog.select(
+            priorities,
+            n,
+            caps,
+            self.max_off_h,
+            window.lead,
+            window.lead_on,
+            self.rules,
+            day_start=None if window.today is None else _day_start(program_date),
+            day_quarters=day_quarters,
+            carried=window.carried,
+            lead_run=window.lead_run,
+        )
         evu_off_periods = self.evu_optimizer.quarter_periods(
             priorities, n, selection.on_index, window.evu_from
         )
@@ -172,11 +197,7 @@ class HeatingProgramGenerator:
         self.today_part = None
         if window.today is None:
             return loads_schedules
-        day_start = int(
-            HELSINKI.localize(
-                datetime.datetime.combine(program_date.date(), datetime.time())
-            ).timestamp()
-        )
+        day_start = _day_start(program_date)
         pump = loads_schedules[PUMP_LOAD]
         today_part, day_part = qprog.split_at(pump["schedule"], day_start)
         kept = len(qprog.on_quarters(today_part, window.start, day_start))
@@ -192,11 +213,17 @@ class HeatingProgramGenerator:
         comfort = selection.cost_eur - selection.free_cost_eur
         logger.info(
             f"Window cost {selection.cost_eur:.2f} EUR, {comfort:.2f} EUR of it for the "
-            f"{self.max_off_h} h gap limit (kept: {selection.gap_kept})"
+            f"{self.max_off_h} h gap limit, the block and the shift rules (gap kept: "
+            f"{selection.gap_kept}, shift kept: {selection.shift_kept}, block kept: "
+            f"{selection.block_kept}), gap penalty "
+            f"{selection.gap_penalty_eur:.2f} EUR"
         )
         return {
             "max_off_h": self.max_off_h,
             "gap_limit_kept": selection.gap_kept,
+            "shift_limit_kept": selection.shift_kept,
+            "min_block_kept": selection.block_kept,
+            "gap_penalty_eur": round(selection.gap_penalty_eur, 2),
             "window_cost_eur": round(selection.cost_eur, 2),
             "comfort_cost_eur": round(comfort, 2),
             "carried_on_quarters": window.carried,

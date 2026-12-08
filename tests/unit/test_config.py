@@ -209,6 +209,29 @@ data_collection:
         finally:
             os.unlink(yaml_path)
 
+    def test_config_planner_rules_come_from_yaml_without_defaults(self):
+        rules = """  max_off_hard_h: 14
+  gap_penalty_eur_per_h: 0.05
+  min_block_after_gap_quarters: 2
+  max_shift_share: 0.5
+"""
+        with_rules = MINIMAL_CONFIG_YAML.replace(
+            "  evuoff_max_continuous_hours: 3\n", "  evuoff_max_continuous_hours: 3\n" + rules, 1
+        )
+        yaml_path = _make_temp_config(with_rules)
+        bare_path = _make_temp_config()
+        try:
+            config = Config(config_path=yaml_path)
+            self.assertEqual(config.max_off_hard_h, 14.0)
+            self.assertEqual(config.gap_penalty_eur_per_h, 0.05)
+            self.assertEqual(config.min_block_after_gap_quarters, 2)
+            self.assertEqual(config.max_shift_share, 0.5)
+            with self.assertRaises(ValueError):
+                _ = Config(config_path=bare_path).max_shift_share
+        finally:
+            os.unlink(yaml_path)
+            os.unlink(bare_path)
+
     def test_config_spot_prices_from_yaml(self):
         """Test spot price config comes from config.yaml."""
         yaml_path = _make_temp_config()
