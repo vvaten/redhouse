@@ -166,8 +166,11 @@ def test_a_stalled_connection_does_not_block_the_next_report(tmp_path):
     stalled.sendall(b"GET /")
     try:
         url = f"http://127.0.0.1:{httpd.server_port}/?id=x&temp=1.0"
-        with urllib.request.urlopen(url, timeout=5) as response:
-            assert response.read() == b"ok"
+        # An fsync on a busy SD card took over the client's 5 s timeout
+        with patch.object(server, "write_state") as write_state:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                assert response.read() == b"ok"
+        assert write_state.call_args[0][0]["x-1"]["temp"] == 1.0
     finally:
         stalled.close()
         httpd.shutdown()
