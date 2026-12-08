@@ -45,6 +45,11 @@ from src.data_collection.airvisual_readings import (
     poll_point,
     readings_to_points,
 )
+from src.data_collection.airvisual_smoke import (
+    SmokeStage,
+    build_smoke_stage,
+    validate_smoke_hold_section,
+)
 from src.monitoring.alert_mail import is_staging, mailer
 
 logger = setup_logger(__name__, "airvisual_outdoor.log")
@@ -107,9 +112,11 @@ class OutdoorLogger(Alerting):
     """The poll loop. Owned by the event loop thread; the blocking calls run
     in worker threads and touch none of its state."""
 
-    def __init__(self, settings: dict, state: dict, io: Io):
+    def __init__(self, settings: dict, state: dict, io: Io, smoke: Optional[SmokeStage] = None):
         super().__init__(settings, state, io)
-        self.hold = False
+        self.smoke = smoke
+        # A restart in a hold keeps the day cadence
+        self.hold = smoke is not None and smoke.active
         self.newest_minute_s: Optional[float] = None
         self._writes: set = set()
         self._last_start_mono: Optional[float] = None
@@ -120,6 +127,7 @@ class OutdoorLogger(Alerting):
         """Poll until `max_polls` calls are done, or for ever. With `refuse_wait`
         the first call does not wait for the clock or the rate rules: the result is 1."""
         await self._seed_newest_stored()
+        await self._seed_smoke()
         first = True
         polls = 0
         poll = self._next(unscheduled=True)
@@ -155,9 +163,19 @@ class OutdoorLogger(Alerting):
                 poll = self._next(unscheduled=False)
         finally:
             # A SIGTERM skips this: the next reply carries 60 min of readings and rewrites them
-            pending = [*self._writes, *([self._mail_task] if self._mail_task else [])]
+            pending = self._background_tasks()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
+
+    def _background_tasks(self) -> list:
+        pending = [*self._writes, *([self._mail_task] if self._mail_task else [])]
+        if self.smoke is not None:
+            pending += list(self.smoke.tasks)
+        return pending
+
+    async def _seed_smoke(self) -> None:
+        if self.smoke is not None:
+            await self.smoke.seed()
 
     def _on_synced(self, first: bool) -> schedule.Poll:
         """The clock is set: only now can it tell which entries are in the future."""
@@ -248,6 +266,10 @@ class OutdoorLogger(Alerting):
         self.state = schedule.record_outcome(self.state, self.settings, outcome, ended_s)
         await self._save_state()
         self._alert_if_stale(ended_s)
+        if self.smoke is not None:
+            # After every call, a failed one too: with no new reading the hold goes stale
+            self.smoke.evaluate(readings, ended_s)
+            self.hold = self.smoke.active
 
     def _poll_fields(
         self,
@@ -396,6 +418,7 @@ def main(argv: Optional[list] = None) -> int:
     config = get_config()
     try:
         settings = validate_air_quality_section(config.air_quality_section)
+        smoke_section = validate_smoke_hold_section(config.smoke_hold_section)
     except ValueError as error:
         logger.error(f"Cannot start: {error}")
         return 1
@@ -409,7 +432,12 @@ def main(argv: Optional[list] = None) -> int:
                 logger.error(f"Cannot start: {error}")
                 return 1
             io = build_io(config, settings, shared_dir / STATE_NAME, args.dry_run)
-            logger_loop = OutdoorLogger(settings, state, io)
+            try:
+                smoke = build_smoke_stage(config, smoke_section, settings, args.dry_run, io.mail)
+            except ValueError as error:
+                logger.error(f"Cannot start: {error}")
+                return 1
+            logger_loop = OutdoorLogger(settings, state, io, smoke)
             return asyncio.run(logger_loop.run(1 if args.once else None, refuse_wait=args.once))
     except ControlLockTimeout:
         logger.error(f"Another AirVisual Outdoor logger holds {shared_dir / LOCK_NAME}")

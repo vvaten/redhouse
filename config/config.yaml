@@ -159,6 +159,14 @@ air_quality:
     - {from_utc: "2026-01-19T07:00:00Z", location: main_entrance}
     - {from_utc: "2026-11-22T11:39:00Z", location: air_intake}
 
+smoke_hold:
+  # off | dry_run. dry_run records and mails what the hold would do; it never switches the AC
+  mode: dry_run
+  state_file: data/smoke_hold.json
+  min_hold_minutes: 15
+  release_minutes: 10
+  near_base_ug: 5.0
+
 airvisual_pro:
   # The AirVisual Pro (office), read from its Samba share; the user and password are in .env
   host: 192.168.1.11

@@ -221,6 +221,14 @@ The logger makes no call until `timedatectl` reports the clock as synchronized (
 has no RTC). It mails once per 6 hours when no reading was stored for 10 minutes in the
 day, and when the clock stays unsynchronized for 10 minutes.
 
+After every call, failed ones too, the logger runs the smoke detector and the hold state
+machine (`smoke_hold.mode` in `config/config.yaml`: `off` or `dry_run`). In `dry_run` it only
+records: one `load_control` point per evaluation (`load_id=ac_smoke`), the hold state in
+`data/smoke_hold.json`, and mails "would stop the AC", "smoke cleared" and "no fresh reading".
+It never switches the AC. A hold starts only in the day window (`day_start_local` to
+`day_end_local`); a hold that runs at the day's end continues. An error in the detector or the hold is logged and mailed (once per
+6 hours), and the polling goes on. Staging logs the mails and does not send them.
+
 Staging runs it on request, and writes to `air_quality_staging`:
 
 ```bash
