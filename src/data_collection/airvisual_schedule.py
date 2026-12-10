@@ -21,13 +21,22 @@ ERROR = "error"
 WINDOW_S = 3600
 # X-RateLimit-Limit of the device API
 MAX_CALLS_PER_WINDOW = 30
-EMPTY_REMAINING_WAIT_S = 600
 # A longer Retry-After is a mistake, and an endless wait would stop the logger
 MAX_RETRY_AFTER_S = 86400.0
 # Day, night, day: three steps at most, or the settings are inconsistent
 MAX_STEPS = 4
 
-STATE_KEYS = ("calls", "error_streak", "backoff_index", "not_before", "alerts_sent")
+STATE_KEYS = (
+    "calls",
+    "error_streak",
+    "backoff_index",
+    "not_before",
+    "alerts_sent",
+    "window_start",
+    "window_remaining",
+)
+# The keys a state file had before the logger followed the server's call window
+WINDOW_KEYS = ("window_start", "window_remaining")
 
 
 @dataclass(frozen=True)
@@ -57,6 +66,8 @@ def initial_state() -> dict:
         "backoff_index": 0,
         "not_before": 0.0,
         "alerts_sent": {},
+        "window_start": None,
+        "window_remaining": None,
     }
 
 
@@ -64,6 +75,9 @@ def validate_state(state: object) -> dict:
     """The state read from the file; a missing key or a wrong type raises ValueError."""
     if not isinstance(state, dict):
         raise ValueError("the rate state is not a JSON object")
+    if not any(key in state for key in WINDOW_KEYS):
+        # A file from before the window keys: the server's window is not known yet
+        state = {**state, "window_start": None, "window_remaining": None}
     for key in STATE_KEYS:
         if key not in state:
             raise ValueError(f"the rate state lacks '{key}'")
@@ -86,6 +100,17 @@ def _check_types(state: dict) -> None:
     alerts = state["alerts_sent"]
     if not isinstance(alerts, dict) or not all(_is_finite(sent) for sent in alerts.values()):
         raise ValueError("the rate state 'alerts_sent' must be an object of finite epoch seconds")
+    _check_window_types(state)
+
+
+def _check_window_types(state: dict) -> None:
+    if state["window_start"] is not None and not _is_finite(state["window_start"]):
+        raise ValueError("the rate state 'window_start' must be a finite number or null")
+    remaining = state["window_remaining"]
+    if remaining is not None and (
+        isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0
+    ):
+        raise ValueError("the rate state 'window_remaining' must be a non-negative integer or null")
 
 
 def _is_finite(value: object) -> bool:
@@ -108,6 +133,14 @@ def drop_future(state: dict, now: float) -> tuple:
     alerts = {kind: sent for kind, sent in state["alerts_sent"].items() if sent <= limit}
     dropped += len(state["alerts_sent"]) - len(alerts)
     updated["alerts_sent"] = alerts
+    if state["window_start"] is not None and state["window_start"] > limit:
+        if updated["not_before"] > state["window_start"]:
+            # The wait for the end of that window came from the same wrong clock
+            updated["not_before"] = 0.0
+            dropped += 1
+        updated["window_start"] = None
+        updated["window_remaining"] = None
+        dropped += 1
     return updated, dropped
 
 
@@ -238,20 +271,29 @@ def record_outcome(state: dict, settings: dict, outcome: Outcome, now: float) ->
         updated["error_streak"] = int(state["error_streak"]) + 1
         if updated["error_streak"] >= int(settings["error_streak"]):
             not_before = max(not_before, now + int(settings["error_wait_s"]))
-    if outcome.kind != RATE_LIMITED:
-        low_wait_s = _remaining_wait_s(outcome.remaining, settings)
-        if low_wait_s:
-            not_before = max(not_before, now + low_wait_s)
+    if outcome.remaining is not None:
+        updated.update(_follow_window(state, outcome.remaining, now))
+    if budget_empty(outcome):
+        not_before = max(not_before, float(updated["window_start"]) + WINDOW_S)
     updated["not_before"] = not_before
     return updated
 
 
-def _remaining_wait_s(remaining: Optional[int], settings: dict) -> int:
-    if remaining is None or remaining > int(settings["low_remaining"]):
-        return 0
-    if remaining <= 0:
-        return EMPTY_REMAINING_WAIT_S
-    return int(settings["low_remaining_wait_s"])
+def budget_empty(outcome: Outcome) -> bool:
+    """The reply says no call is left in the server's window. A 429 has its own back-off."""
+    return outcome.kind != RATE_LIMITED and outcome.remaining is not None and outcome.remaining <= 0
+
+
+def _follow_window(state: dict, remaining: int, now: float) -> dict:
+    """The server's window starts at its first call. A count above the last one
+    means a new window; its start is taken as this reply time, which is at or
+    after the server's start, so the end computed from it is never early."""
+    last = state["window_remaining"]
+    start = state["window_start"]
+    # A reply after the stored window's end is in a new window, whatever its count
+    if last is None or start is None or remaining > last or now >= start + WINDOW_S:
+        start = now
+    return {"window_start": start, "window_remaining": remaining}
 
 
 def _backoff_wait_s(state: dict, settings: dict, outcome: Outcome) -> float:

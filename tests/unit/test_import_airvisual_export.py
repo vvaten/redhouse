@@ -29,8 +29,6 @@ SECTION = {
     "night_interval_s": 3000,
     "sweep_interval_s": 125,
     "poll_second": 20,
-    "low_remaining": 3,
-    "low_remaining_wait_s": 300,
     "error_streak": 3,
     "error_wait_s": 600,
     "stale_alert_s": 600,

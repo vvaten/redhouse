@@ -20,8 +20,6 @@ SCALAR_KEYS = (
     "sweep_interval_s",
     "phase_mode",
     "poll_second",
-    "low_remaining",
-    "low_remaining_wait_s",
     "error_streak",
     "error_wait_s",
     "stale_alert_s",
@@ -33,7 +31,6 @@ POSITIVE_INT_KEYS = (
     "day_interval_s",
     "night_interval_s",
     "sweep_interval_s",
-    "low_remaining_wait_s",
     "error_streak",
     "error_wait_s",
     "stale_alert_s",
@@ -117,7 +114,6 @@ def validate_air_quality_section(section: dict) -> dict:
         _int_at_least(section, key, 1)
     for key in ("day_interval_s", "night_interval_s", "sweep_interval_s"):
         _int_at_least(section, key, MIN_POLL_INTERVAL_S)
-    _int_at_least(section, "low_remaining", 0)
     poll_second = _int_at_least(section, "poll_second", 0)
     if poll_second >= section["day_interval_s"]:
         raise ValueError(
