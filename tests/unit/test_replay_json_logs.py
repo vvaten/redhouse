@@ -625,6 +625,7 @@ class TestAirvisualOutdoorSource:
             "sweep_interval_s": 125,
             "phase_mode": "sweep",
             "poll_second": 20,
+            "timestamp_offset_s": 20,
             "backoff_429_s": [900],
             "error_streak": 3,
             "error_wait_s": 600,
