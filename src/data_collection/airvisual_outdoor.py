@@ -264,6 +264,9 @@ class OutdoorLogger(Alerting):
         if readings:
             self.newest_minute_s = readings[-1].minute.timestamp()
         self.state = schedule.record_outcome(self.state, self.settings, outcome, ended_s)
+        if schedule.budget_empty(outcome):
+            wait_s = self.state["not_before"] - ended_s
+            logger.warning(f"No IQAir call left in this window: the next call waits {wait_s:.0f} s")
         await self._save_state()
         self._alert_if_stale(ended_s)
         if self.smoke is not None:

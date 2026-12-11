@@ -29,8 +29,6 @@ def _section(**override):
         "sweep_interval_s": 125,
         "phase_mode": "sweep",
         "poll_second": 20,
-        "low_remaining": 3,
-        "low_remaining_wait_s": 300,
         "backoff_429_s": [900, 1800, 3600],
         "error_streak": 3,
         "error_wait_s": 600,
@@ -100,16 +98,6 @@ def test_poll_second_must_be_an_integer_inside_the_day_interval(value):
 def test_poll_second_may_be_zero_or_the_last_second_of_the_interval():
     validate_air_quality_section(_section(poll_second=0))
     validate_air_quality_section(_section(poll_second=119))
-
-
-@pytest.mark.parametrize("value", [-1, 1.5, "3", True])
-def test_low_remaining_must_be_a_non_negative_integer(value):
-    with pytest.raises(ValueError, match="air_quality.low_remaining"):
-        validate_air_quality_section(_section(low_remaining=value))
-
-
-def test_low_remaining_may_be_zero():
-    validate_air_quality_section(_section(low_remaining=0))
 
 
 @pytest.mark.parametrize("key", ["day_start_local", "day_end_local"])

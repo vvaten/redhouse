@@ -45,8 +45,6 @@ SECTION = {
     "sweep_interval_s": 125,
     "phase_mode": "sweep",
     "poll_second": 20,
-    "low_remaining": 3,
-    "low_remaining_wait_s": 300,
     "backoff_429_s": [900, 1800, 3600],
     "error_streak": 3,
     "error_wait_s": 600,
@@ -331,10 +329,17 @@ class TestRateState:
         # Only the poll point is stored: the whole call is rejected
         assert [line.split(",")[0] for line in harness.lines()] == ["airvisual_poll"]
 
-    def test_low_remaining_holds_the_next_call_back(self):
-        harness = Harness([good(remaining="2"), good()])
+    def test_a_low_count_does_not_hold_the_next_call_back(self):
+        harness = Harness([good(remaining="1"), good()])
         harness.run(2)
-        assert harness.fetch_starts[1] - harness.fetch_starts[0] >= 300
+        assert harness.fetch_starts[1] - harness.fetch_starts[0] < 300
+
+    def test_at_0_the_next_call_waits_for_the_window_end_and_says_so(self, caplog):
+        harness = Harness([good(remaining="29"), good(remaining="0"), good()])
+        harness.run(3)
+        first_reply_s = harness.fetch_starts[0] + harness.fetch_s
+        assert harness.fetch_starts[2] >= first_reply_s + sched.WINDOW_S
+        assert "No IQAir call left in this window" in caplog.text
 
     def test_once_refuses_a_call_the_rate_rules_hold_back(self):
         state = {**sched.initial_state(), "not_before": REPLY_TIME_S + 900}

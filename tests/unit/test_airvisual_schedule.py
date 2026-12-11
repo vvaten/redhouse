@@ -21,8 +21,6 @@ SECTION = {
     "sweep_interval_s": 125,
     "phase_mode": "fixed",
     "poll_second": 20,
-    "low_remaining": 3,
-    "low_remaining_wait_s": 300,
     "backoff_429_s": [900, 1800, 3600],
     "error_streak": 3,
     "error_wait_s": 600,
@@ -236,16 +234,82 @@ class TestRateRules:
         state = sched.record_call(state, settings, 1500.0, ok(), 2001.0)
         assert state["calls"] == [1000.0, 1500.0, 2000.0]
 
-    @pytest.mark.parametrize(
-        "remaining, wait",
-        [(None, 0), (30, 0), (4, 0), (3, 300), (1, 300), (0, 600)],
-    )
-    def test_low_remaining_stretches_the_next_call(self, remaining, wait):
+    @pytest.mark.parametrize("remaining", [None, 29, 3, 1])
+    def test_a_count_above_0_does_not_hold_the_next_call_back(self, remaining):
         settings = make_settings()
         state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(remaining), 1001.0)
-        assert state["not_before"] == (1001.0 + wait if wait else 0.0)
-        poll = sched.next_poll(1002.0, state, settings, unscheduled=True)
-        assert poll.when == max(1002.0, 1120.0, 1001.0 + wait)
+        assert state["not_before"] == 0.0
+        assert sched.next_poll(1002.0, state, settings, unscheduled=True).when == 1120.0
+
+    def test_at_0_the_next_call_waits_for_the_end_of_the_window(self):
+        """The window starts at the reply that counted 29; it ends 3600 s later."""
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(29), 1001.0)
+        for number, remaining in enumerate(range(28, -1, -1), start=1):
+            when = 1000.0 + 120 * number
+            state = sched.record_call(state, settings, when, ok(remaining), when + 1)
+        assert (state["window_start"], state["window_remaining"]) == (1001.0, 0)
+        assert state["not_before"] == 1001.0 + sched.WINDOW_S
+        assert sched.next_poll(4000.0, state, settings, unscheduled=True).when == 4601.0
+
+    def test_a_higher_count_starts_a_new_window_at_its_reply(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(5), 1001.0)
+        state = sched.record_call(state, settings, 1200.0, ok(4), 1201.0)
+        assert state["window_start"] == 1001.0
+        state = sched.record_call(state, settings, 1400.0, ok(29), 1401.0)
+        assert (state["window_start"], state["window_remaining"]) == (1401.0, 29)
+
+    def test_an_equal_count_stays_in_the_window(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(5), 1001.0)
+        state = sched.record_call(state, settings, 1200.0, ok(5), 1201.0)
+        assert state["window_start"] == 1001.0
+
+    def test_a_reply_after_the_window_end_starts_a_new_window(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(29), 1001.0)
+        state = sched.record_call(state, settings, 4700.0, ok(29), 4701.0)
+        assert state["window_start"] == 4701.0
+
+    def test_a_reply_at_the_window_end_starts_a_new_window(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(5), 1001.0)
+        state = sched.record_call(state, settings, 4600.0, ok(5), 1001.0 + sched.WINDOW_S)
+        assert state["window_start"] == 1001.0 + sched.WINDOW_S
+
+    def test_a_reply_without_a_count_keeps_the_window(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(5), 1001.0)
+        state = sched.record_call(state, settings, 1200.0, ok(), 1201.0)
+        assert (state["window_start"], state["window_remaining"]) == (1001.0, 5)
+
+    def test_a_first_count_below_29_starts_the_window_at_that_reply(self):
+        """After a restart the real start is earlier, so the end is late, never early."""
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(0), 1001.0)
+        assert state["not_before"] == 1001.0 + sched.WINDOW_S
+
+    def test_at_0_after_the_stored_window_ended_the_wait_is_an_hour_from_that_reply(self):
+        """A reset went unseen: the real start is earlier, so the end is late, never early."""
+        settings = make_settings()
+        state = {**sched.initial_state(), "window_start": 0.0, "window_remaining": 1}
+        state = sched.record_call(state, settings, 5000.0, ok(0), 5001.0)
+        assert state["not_before"] == 5001.0 + sched.WINDOW_S
+
+    def test_an_error_reply_at_0_also_waits_for_the_end_of_the_window(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(3), 1001.0)
+        outcome = sched.Outcome(sched.ERROR, remaining=0)
+        state = sched.record_call(state, settings, 1200.0, outcome, 1201.0)
+        assert state["not_before"] == 1001.0 + sched.WINDOW_S
+
+    def test_a_429_at_0_keeps_its_own_back_off(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(3), 1001.0)
+        outcome = sched.Outcome(sched.RATE_LIMITED, remaining=0)
+        state = sched.record_call(state, settings, 1200.0, outcome, 1201.0)
+        assert state["not_before"] == 1201.0 + 900
 
     def test_a_429_with_retry_after_waits_that_long(self):
         settings = make_settings()
@@ -297,12 +361,6 @@ class TestRateRules:
             sched.initial_state(), settings, 1000.0, sched.Outcome(sched.ERROR), 1001.0
         )
 
-    def test_an_error_reply_with_remaining_0_waits_ten_minutes(self):
-        settings = make_settings()
-        outcome = sched.Outcome(sched.ERROR, remaining=0)
-        state = sched.record_call(sched.initial_state(), settings, 1000.0, outcome, 1001.0)
-        assert state["not_before"] == 1601.0
-
     def test_a_huge_retry_after_is_capped_at_a_day(self):
         settings = make_settings()
         outcome = sched.Outcome(sched.RATE_LIMITED, retry_after_s=1e12)
@@ -331,6 +389,10 @@ class TestState:
             ("error_streak", -1),
             ("backoff_index", 1.5),
             ("alerts_sent", []),
+            ("window_start", "1"),
+            ("window_remaining", -1),
+            ("window_remaining", 1.5),
+            ("window_remaining", True),
         ):
             with pytest.raises(ValueError):
                 sched.validate_state({**sched.initial_state(), key: bad})
@@ -352,6 +414,29 @@ class TestState:
     def test_a_value_that_is_not_a_finite_number_aborts_the_start(self, key, bad):
         with pytest.raises(ValueError, match=key):
             sched.validate_state({**sched.initial_state(), key: bad})
+
+    def test_a_file_from_before_the_window_keys_reads_as_an_unknown_window(self):
+        state = sched.initial_state()
+        old = {k: v for k, v in state.items() if k not in sched.WINDOW_KEYS}
+        assert sched.validate_state(old) == state
+
+    def test_a_window_start_over_an_hour_ahead_of_the_clock_is_dropped(self):
+        state = {**state_with_calls([]), "window_start": 4601.0, "window_remaining": 3}
+        kept, dropped = sched.drop_future(state, 1000.0)
+        assert (kept["window_start"], kept["window_remaining"], dropped) == (None, None, 1)
+        state = {**state, "window_start": 4600.0}
+        assert sched.drop_future(state, 1000.0) == (state, 0)
+
+    def test_a_dropped_window_start_also_drops_the_wait_taken_from_it(self):
+        state = {**state_with_calls([]), "window_start": 9000.0, "window_remaining": 0}
+        state["not_before"] = 9000.0 + sched.WINDOW_S
+        kept, dropped = sched.drop_future(state, 1000.0)
+        assert (kept["not_before"], dropped) == (0.0, 2)
+
+    def test_a_dropped_window_start_keeps_an_earlier_wait(self):
+        state = {**state_with_calls([]), "window_start": 9000.0, "window_remaining": 0}
+        state["not_before"] = 2000.0
+        assert sched.drop_future(state, 1000.0)[0]["not_before"] == 2000.0
 
     def test_a_null_not_before_means_none(self):
         state = sched.validate_state({**sched.initial_state(), "not_before": None})
@@ -375,7 +460,9 @@ class TestState:
         assert (kept, dropped) == (state, 0)
 
     def test_the_state_survives_a_json_round_trip(self):
-        state = state_with_calls([1.5, 2.5], error_streak=2, not_before=9.0)
+        state = state_with_calls(
+            [1.5, 2.5], error_streak=2, not_before=9.0, window_start=1.5, window_remaining=28
+        )
         assert sched.validate_state(json.loads(json.dumps(state))) == state
 
 
