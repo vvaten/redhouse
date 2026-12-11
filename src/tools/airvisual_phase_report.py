@@ -21,6 +21,7 @@ from typing import Any, Optional
 from src.common.config import get_config
 from src.common.influx_client import InfluxClient
 from src.common.logger import setup_logger
+from src.data_collection.airvisual_config import PHASE_MODES
 from src.data_collection.airvisual_readings import MEASUREMENT, POLL_MEASUREMENT
 from src.data_collection.airvisual_schedule import CADENCE_NIGHT
 
@@ -405,7 +406,7 @@ def parse_arguments(argv: Optional[list]) -> argparse.Namespace:
         description="Report the availability delay of the IQAir device API from the poll sweep"
     )
     parser.add_argument("--bucket", help="Bucket to read; default INFLUXDB_BUCKET_AIR_QUALITY")
-    parser.add_argument("--phase-mode", choices=("sweep", "fixed"), default="sweep")
+    parser.add_argument("--phase-mode", choices=PHASE_MODES, default="sweep")
     parser.add_argument("--from", dest="start", help="First time, ISO (UTC); default --days back")
     parser.add_argument("--to", dest="stop", help="End time, exclusive, ISO (UTC); default now")
     parser.add_argument("--days", type=float, default=DEFAULT_DAYS, help="Days back from the end")

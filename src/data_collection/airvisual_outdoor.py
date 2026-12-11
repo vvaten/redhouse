@@ -118,6 +118,7 @@ class OutdoorLogger(Alerting):
         # A restart in a hold keeps the day cadence
         self.hold = smoke is not None and smoke.active
         self.newest_minute_s: Optional[float] = None
+        self.poll_second = int(settings["poll_second"])
         self._writes: set = set()
         self._last_start_mono: Optional[float] = None
         self._synced = False
@@ -214,7 +215,12 @@ class OutdoorLogger(Alerting):
 
     def _next(self, unscheduled: bool) -> schedule.Poll:
         return schedule.next_poll(
-            self.io.clock(), self.state, self.settings, hold=self.hold, unscheduled=unscheduled
+            self.io.clock(),
+            self.state,
+            self.settings,
+            hold=self.hold,
+            unscheduled=unscheduled,
+            poll_second=self.poll_second,
         )
 
     def _drop_future_entries(self) -> None:
@@ -263,6 +269,7 @@ class OutdoorLogger(Alerting):
         self._store_in_background(result, poll, readings, points)
         if readings:
             self.newest_minute_s = readings[-1].minute.timestamp()
+            self._follow_timestamp(readings[-1].ts.timestamp())
         self.state = schedule.record_outcome(self.state, self.settings, outcome, ended_s)
         if schedule.budget_empty(outcome):
             wait_s = self.state["not_before"] - ended_s
@@ -273,6 +280,14 @@ class OutdoorLogger(Alerting):
             # After every call, a failed one too: with no new reading the hold goes stale
             self.smoke.evaluate(readings, ended_s)
             self.hold = self.smoke.active
+
+    def _follow_timestamp(self, newest_s: float) -> None:
+        if self.settings["phase_mode"] != "timestamp":
+            return
+        second = schedule.poll_second_after(newest_s, self.settings)
+        if second != self.poll_second:
+            logger.info(f"The poll second follows the reading timestamps: now :{second:02d}")
+            self.poll_second = second
 
     def _poll_fields(
         self,

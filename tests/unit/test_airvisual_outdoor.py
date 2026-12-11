@@ -45,6 +45,7 @@ SECTION = {
     "sweep_interval_s": 125,
     "phase_mode": "sweep",
     "poll_second": 20,
+    "timestamp_offset_s": 20,
     "backoff_429_s": [900, 1800, 3600],
     "error_streak": 3,
     "error_wait_s": 600,
@@ -68,6 +69,18 @@ def body(number=1):
 def good(number=1, remaining="29", fetch_ms=150.0):
     headers = {**HEADERS, "x-ratelimit-remaining": remaining}
     return FetchResult(200, headers, body(number), None, fetch_ms)
+
+
+def later(seconds, newest_only=False):
+    """A good reply whose readings, or only its newest, are `seconds` after those of device_1."""
+    shifted = body(1)
+    instant = shifted["historical"]["instant"]
+    for reading in instant[:1] if newest_only else instant:
+        moved = datetime.datetime.fromisoformat(reading["ts"].replace("Z", "+00:00"))
+        reading["ts"] = (moved + datetime.timedelta(seconds=seconds)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z"
+        )
+    return FetchResult(200, {**HEADERS, "x-ratelimit-remaining": "29"}, shifted, None, 150.0)
 
 
 def failed(error, status=0, headers=None):
@@ -352,6 +365,37 @@ class TestRateState:
         harness = Harness([good()], state=state)
         harness.run(1)
         assert harness.fetch_starts[0] == REPLY_TIME_S + 90
+
+
+class TestTimestampPhase:
+    """device_1's newest reading is at :49, so with the 20 s offset the poll is at :09."""
+
+    def test_the_next_poll_is_20_s_after_the_newest_reading_timestamp(self, caplog):
+        caplog.set_level(logging.INFO)
+        harness = Harness([good(), good()], phase_mode="timestamp")
+        harness.run(2)
+        assert harness.fetch_starts[1] % 60 == 9
+        assert "The poll second follows the reading timestamps: now :09" in caplog.text
+
+    def test_a_moved_timestamp_moves_the_poll(self):
+        harness = Harness([good(), later(5), good()], phase_mode="timestamp")
+        harness.run(3)
+        assert [start % 60 for start in harness.fetch_starts[1:]] == [9, 14]
+
+    def test_the_poll_follows_the_newest_reading_not_the_older_ones(self):
+        harness = Harness([good(), later(5, newest_only=True), good()], phase_mode="timestamp")
+        harness.run(3)
+        assert harness.fetch_starts[2] % 60 == 14
+
+    def test_a_reply_without_readings_keeps_the_poll_second(self):
+        harness = Harness([good(), failed("timeout"), good()], phase_mode="timestamp")
+        harness.run(3)
+        assert [start % 60 for start in harness.fetch_starts[1:]] == [9, 9]
+
+    def test_the_fixed_mode_keeps_the_configured_poll_second(self):
+        harness = Harness([good(), good()], phase_mode="fixed")
+        harness.run(2)
+        assert harness.fetch_starts[1] % 60 == 20
 
 
 class TestLostCall:
