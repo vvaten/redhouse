@@ -1,4 +1,4 @@
-"""validate_env.py refuses a .env that lacks a bucket or, in staging, names a production one."""
+"""validate_env.py refuses a .env that lacks a required key or, in staging, names a production bucket."""
 
 import importlib.util
 import os
@@ -108,3 +108,24 @@ def test_the_device_url_placeholder_of_the_example_is_a_warning(tmp_path):
     valid, _, warnings = _validate(tmp_path, staging=False, override=override)
     assert valid
     assert any("AIRVISUAL_OUTDOOR_DEVICE_API" in w for w in warnings)
+
+
+@pytest.mark.parametrize("staging", [False, True])
+@pytest.mark.parametrize("key", ["AIRVISUAL_PRO_SMB_USER", "AIRVISUAL_PRO_SMB_PASSWORD"])
+def test_the_pro_samba_login_is_required(tmp_path, staging, key):
+    valid, errors, _ = _validate(tmp_path, staging=staging, drop=[key])
+    assert not valid
+    assert any(key in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("AIRVISUAL_PRO_SMB_USER", "your-smb-user-here"),
+        ("AIRVISUAL_PRO_SMB_PASSWORD", "your-password-here"),
+    ],
+)
+def test_the_samba_placeholders_of_the_example_are_warnings(tmp_path, key, value):
+    valid, _, warnings = _validate(tmp_path, staging=False, override={key: value})
+    assert valid
+    assert any(key in w for w in warnings)
