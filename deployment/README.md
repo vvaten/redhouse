@@ -264,8 +264,8 @@ leaves it disabled, and `--start-all` leaves it off. A restart rereads at most t
 chunk, and the rows are keyed by time.
 
 The login is `AIRVISUAL_PRO_SMB_USER` and `AIRVISUAL_PRO_SMB_PASSWORD` in the Pi's
-`.env`. `validate_env.py` does not require them, so a deploy does not wait for them: the
-service stops at start with the variable name when one is missing. Enable it once:
+`.env`, staging's too. `validate_env.py` requires them, so a deploy stops at its env
+check when one is missing. Enable it once:
 
 ```bash
 sudo systemctl enable --now redhouse-airvisual-pro.service

@@ -36,6 +36,8 @@ REQUIRED_KEYS = {
     },
     "air_quality_api": {
         "AIRVISUAL_OUTDOOR_DEVICE_API": "IQAir device API URL of the AirVisual Outdoor (secret)",
+        "AIRVISUAL_PRO_SMB_USER": "Samba user of the AirVisual Pro share (secret)",
+        "AIRVISUAL_PRO_SMB_PASSWORD": "Samba password of the AirVisual Pro share (secret)",
     },
 }
 
@@ -56,6 +58,7 @@ PLACEHOLDER_PATTERNS = [
     "your-api-key-here",
     "your-email@example.com",
     "your-device-id-here",
+    "your-smb-user-here",
 ]
 
 
