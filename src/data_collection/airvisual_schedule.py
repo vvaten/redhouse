@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from src.common.local_time import HELSINKI
-from src.data_collection.airvisual_config import CLOCK_FORMAT, MIN_POLL_INTERVAL_S
+from src.data_collection.airvisual_config import CLOCK_FORMAT, MIN_POLL_INTERVAL_S, MINUTE_S
 
 CADENCE_DAY = 0
 CADENCE_NIGHT = 1
@@ -204,26 +204,29 @@ def next_poll(
     settings: dict,
     hold: bool = False,
     unscheduled: bool = False,
+    poll_second: Optional[int] = None,
 ) -> Poll:
     """The next call at or after `now`. The latest of the rate rules and the
     slot grid wins. `hold` keeps the day cadence at night. `unscheduled` asks
-    for a call as soon as the rate rules allow, such as the one at start-up."""
+    for a call as soon as the rate rules allow, such as the one at start-up.
+    `poll_second` moves the grid; None means the configured poll_second."""
     start = max(now, earliest_call(state))
     day_s = _day_interval(settings)
+    offset_s = int(settings["poll_second"]) if poll_second is None else poll_second
     if hold:
-        return _poll_on_grid(start, day_s, settings, CADENCE_HOLD, unscheduled)
+        return _poll_on_grid(start, day_s, offset_s, CADENCE_HOLD, unscheduled)
     if unscheduled:
         cadence = CADENCE_DAY if is_day(start, settings) else CADENCE_NIGHT
         interval_s = day_s if cadence == CADENCE_DAY else int(settings["night_interval_s"])
         return Poll(start, cadence, interval_s, False)
     for _ in range(MAX_STEPS):
         if is_day(start, settings):
-            slot = _grid_slot(start, day_s, int(settings["poll_second"]))
+            slot = _grid_slot(start, day_s, offset_s)
             limit = _next_boundary(start, settings, "day_end_local")
             cadence, interval_s = CADENCE_DAY, day_s
         else:
             interval_s = int(settings["night_interval_s"])
-            slot = _grid_slot(start, interval_s, int(settings["poll_second"]))
+            slot = _grid_slot(start, interval_s, offset_s)
             limit = _next_boundary(start, settings, "day_start_local")
             cadence = CADENCE_NIGHT
         if slot < limit:
@@ -233,12 +236,17 @@ def next_poll(
 
 
 def _poll_on_grid(
-    start: float, interval_s: int, settings: dict, cadence: int, unscheduled: bool
+    start: float, interval_s: int, offset_s: int, cadence: int, unscheduled: bool
 ) -> Poll:
     if unscheduled:
         return Poll(start, cadence, interval_s, False)
-    slot = _grid_slot(start, interval_s, int(settings["poll_second"]))
+    slot = _grid_slot(start, interval_s, offset_s)
     return Poll(slot, cadence, interval_s, True)
+
+
+def poll_second_after(timestamp_s: float, settings: dict) -> int:
+    """The poll second timestamp_offset_s after the second of a reading's timestamp."""
+    return (int(timestamp_s) + int(settings["timestamp_offset_s"])) % MINUTE_S
 
 
 def log_call(state: dict, when: float) -> dict:

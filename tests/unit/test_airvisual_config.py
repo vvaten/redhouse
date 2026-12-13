@@ -29,6 +29,7 @@ def _section(**override):
         "sweep_interval_s": 125,
         "phase_mode": "sweep",
         "poll_second": 20,
+        "timestamp_offset_s": 20,
         "backoff_429_s": [900, 1800, 3600],
         "error_streak": 3,
         "error_wait_s": 600,
@@ -122,6 +123,33 @@ def test_the_429_back_off_must_be_a_non_empty_list_of_positive_integers(value):
 def test_an_unknown_phase_mode_is_refused():
     with pytest.raises(ValueError, match="phase_mode"):
         validate_air_quality_section(_section(phase_mode="random"))
+
+
+@pytest.mark.parametrize("value", [-1, 60, "20", True, 1.5])
+def test_the_timestamp_offset_must_be_a_second_of_the_minute(value):
+    with pytest.raises(ValueError, match="air_quality.timestamp_offset_s"):
+        validate_air_quality_section(_section(timestamp_offset_s=value))
+
+
+def test_the_timestamp_offset_may_be_zero_or_59():
+    validate_air_quality_section(_section(timestamp_offset_s=0))
+    validate_air_quality_section(_section(timestamp_offset_s=59))
+
+
+def test_the_timestamp_phase_mode_is_accepted():
+    assert (
+        validate_air_quality_section(_section(phase_mode="timestamp"))["phase_mode"] == "timestamp"
+    )
+
+
+@pytest.mark.parametrize("key", ["day_interval_s", "night_interval_s"])
+def test_the_timestamp_phase_mode_needs_whole_minute_intervals(key):
+    with pytest.raises(ValueError, match=f"air_quality.{key} 3030 must be whole minutes"):
+        validate_air_quality_section(_section(phase_mode="timestamp", **{key: 3030}))
+
+
+def test_other_phase_modes_take_intervals_of_any_second():
+    validate_air_quality_section(_section(phase_mode="fixed", night_interval_s=3030))
 
 
 def test_an_unknown_location_name_is_refused():

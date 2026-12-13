@@ -142,8 +142,9 @@ air_quality:
   day_interval_s: 120
   night_interval_s: 3000
   sweep_interval_s: 125
-  phase_mode: sweep        # sweep | fixed
-  poll_second: 20
+  phase_mode: timestamp    # sweep | fixed | timestamp
+  poll_second: 20          # fixed, and timestamp until the first reading
+  timestamp_offset_s: 20   # timestamp: the poll second is the newest reading's + this
   backoff_429_s: [900, 1800, 3600]
   error_streak: 3
   error_wait_s: 600

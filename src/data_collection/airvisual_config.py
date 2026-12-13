@@ -10,7 +10,8 @@ from typing import Any, Union
 LOCK_NAME = "outdoor.lock"
 STATE_NAME = "outdoor_state.json"
 LOCATIONS = ("main_entrance", "indoor", "air_intake")
-PHASE_MODES = ("sweep", "fixed")
+# timestamp: the poll second follows the timestamp second of the newest reading
+PHASE_MODES = ("sweep", "fixed", "timestamp")
 
 SCALAR_KEYS = (
     "day_start_local",
@@ -20,6 +21,7 @@ SCALAR_KEYS = (
     "sweep_interval_s",
     "phase_mode",
     "poll_second",
+    "timestamp_offset_s",
     "error_streak",
     "error_wait_s",
     "stale_alert_s",
@@ -38,6 +40,7 @@ POSITIVE_INT_KEYS = (
 )
 # The device API allows 30 calls an hour, so a poll every 120 s is the fastest
 MIN_POLL_INTERVAL_S = 120
+MINUTE_S = 60
 CLOCK_FORMAT = "%H:%M"
 
 
@@ -98,6 +101,20 @@ def _clock(section: dict, key: str) -> datetime.time:
         raise ValueError(f"air_quality.{key} must be 'HH:MM', got {value!r}") from None
 
 
+def _check_timestamp_phase(section: dict) -> None:
+    offset_s = _int_at_least(section, "timestamp_offset_s", 0)
+    if offset_s >= MINUTE_S:
+        raise ValueError(f"air_quality.timestamp_offset_s {offset_s} must be below {MINUTE_S}")
+    if section["phase_mode"] != "timestamp":
+        return
+    # Only a whole number of minutes keeps every slot on the same second
+    for key in ("day_interval_s", "night_interval_s"):
+        if section[key] % MINUTE_S:
+            raise ValueError(
+                f"air_quality.{key} {section[key]} must be whole minutes with phase_mode timestamp"
+            )
+
+
 def validate_air_quality_section(section: dict) -> dict:
     """The section with the location table parsed; a missing key raises ValueError."""
     for key in SCALAR_KEYS + LIST_KEYS:
@@ -120,6 +137,7 @@ def validate_air_quality_section(section: dict) -> dict:
             f"air_quality.poll_second {poll_second} must be below day_interval_s "
             f"{section['day_interval_s']}"
         )
+    _check_timestamp_phase(section)
     if _clock(section, "day_start_local") >= _clock(section, "day_end_local"):
         raise ValueError("air_quality.day_start_local must be before day_end_local")
     backoff = section["backoff_429_s"]

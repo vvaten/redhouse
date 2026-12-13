@@ -393,6 +393,9 @@ class TestQueries:
 
 
 class TestArguments:
+    def test_the_timestamp_phase_mode_can_be_read(self):
+        assert tool.parse_arguments(["--phase-mode", "timestamp"]).phase_mode == "timestamp"
+
     def test_the_range_defaults_to_the_last_days(self):
         now = datetime.datetime(2026, 12, 8, 12, tzinfo=UTC)
         args = tool.parse_arguments(["--days", "2"])

@@ -21,6 +21,7 @@ SECTION = {
     "sweep_interval_s": 125,
     "phase_mode": "fixed",
     "poll_second": 20,
+    "timestamp_offset_s": 20,
     "backoff_429_s": [900, 1800, 3600],
     "error_streak": 3,
     "error_wait_s": 600,
@@ -122,6 +123,38 @@ class TestSlots:
         calls = run_day(settings, local_s(2026, 12, 2, 23, 0), local_s(2026, 12, 3, 6, 0))
         assert {b - a for a, b in zip(calls, calls[1:])} == {3000}
         assert all(not sched.is_day(call, settings) for call in calls)
+
+    def test_a_given_poll_second_moves_the_day_slots(self):
+        settings = make_settings()
+        now = local_s(2026, 12, 2, 12, 0)
+        poll = sched.next_poll(now, sched.initial_state(), settings, poll_second=14)
+        assert poll.when % 120 == 14
+        assert now <= poll.when < now + 120
+
+    def test_a_given_poll_second_moves_the_night_slots(self):
+        settings = make_settings()
+        poll = sched.next_poll(
+            local_s(2026, 12, 2, 23, 0), sched.initial_state(), settings, poll_second=14
+        )
+        assert (poll.cadence, poll.when % 3000) == (sched.CADENCE_NIGHT, 14)
+
+    def test_a_given_poll_second_moves_the_hold_slots(self):
+        settings = make_settings()
+        poll = sched.next_poll(
+            local_s(2026, 12, 2, 23, 0), sched.initial_state(), settings, hold=True, poll_second=14
+        )
+        assert (poll.cadence, poll.when % 120) == (sched.CADENCE_HOLD, 14)
+
+    @pytest.mark.parametrize(
+        ("timestamp_second", "offset_s", "expected"),
+        [(54, 20, 14), (49, 20, 9), (45, 20, 5), (53, 0, 53)],
+    )
+    def test_the_poll_second_is_the_timestamp_second_plus_the_offset(
+        self, timestamp_second, offset_s, expected
+    ):
+        settings = make_settings(timestamp_offset_s=offset_s)
+        timestamp_s = local_s(2026, 12, 2, 12, 0) + timestamp_second
+        assert sched.poll_second_after(timestamp_s, settings) == expected
 
     def test_the_first_day_slot_follows_the_day_start_not_the_last_night_slot(self):
         settings = make_settings()
