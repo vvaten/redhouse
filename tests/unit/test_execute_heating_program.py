@@ -31,6 +31,13 @@ def _load_wrapper():
 wrapper = _load_wrapper()
 
 
+@pytest.fixture(autouse=True)
+def no_live_holds(tmp_path, monkeypatch):
+    """On the Pi, data/load_overrides.json holds the live load guard holds; a test
+    that read it would stop at a real hold, and with it the deploy."""
+    monkeypatch.setattr(wrapper, "OVERRIDES", tmp_path / "no_holds.json")
+
+
 def _write_previous(base, text):
     path = program_path(datetime.date(2026, 10, 11), str(base))
     path.parent.mkdir(parents=True, exist_ok=True)
