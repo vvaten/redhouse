@@ -4,10 +4,11 @@
 # Sensor mapping goes in config/sensors.yaml (not committed).
 
 heating:
-  # Heating curve: outdoor temperature (C) -> hours to heat per day
+  # Heating curve: outdoor temperature (C) -> hours to heat per day.
+  # The meter data give about 8 h at 0 C and 12 h at -10 C.
   curve:
-    -20: 12
-    0: 6
+    -20: 15
+    0: 8
     16: 2
 
   # EVU off (hot water heating blocked) configuration
