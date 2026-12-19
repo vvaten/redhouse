@@ -7,16 +7,27 @@ import os
 import time
 from typing import Optional
 
-from influxdb_client import Point
-
 from src.common.config import get_config
 from src.common.influx_client import InfluxClient
 from src.common.local_time import helsinki_date
 from src.common.logger import setup_logger
+from src.control.load_control_points import actual_point
 from src.control.multi_load_controller import MultiLoadController
 from src.control.program_shape import PUMP_LOAD, program_is_well_formed
 
 logger = setup_logger(__name__)
+
+# The reason of a due ALE or EVU that the periodic check applies late
+MISSED_DUE_REASON = "missed_due_entry"
+
+
+def _holds_entry(program: Optional[dict], entry: dict) -> bool:
+    return (
+        program is not None
+        and program_is_well_formed(program)
+        and PUMP_LOAD in program["loads"]
+        and any(e is entry for e in program["loads"][PUMP_LOAD]["schedule"])
+    )
 
 
 class HeatingProgramExecutor:
@@ -298,6 +309,10 @@ class HeatingProgramExecutor:
         ):
             logger.warning(f"Pump ON, but {due['command']} is due since {due['timestamp']}")
             result = pump_ctrl.execute_command(due["command"], due["timestamp"], current_time)
+            if result["success"]:
+                self.record_pump_command(
+                    [previous_program, program], due["command"], result, MISSED_DUE_REASON, due
+                )
         else:
             logger.info("Periodic EVU cycle needed")
             result = pump_ctrl.perform_evu_cycle(current_time)
@@ -379,32 +394,14 @@ class HeatingProgramExecutor:
             return
 
         try:
-            # A naive datetime is read as UTC, which shifts the point by the offset
-            timestamp = datetime.datetime.fromtimestamp(
-                result["actual_time"], tz=datetime.timezone.utc
-            )
             command = entry["command"]
-
-            # Determine if load is ON
-            is_on = command == "ON"
-            is_evu_off = command == "EVU"
-            power_kw = load_power_kw if is_on else 0.0
-
-            point = (
-                Point("load_control")
-                .tag("program_date", program_date)
-                .tag("load_id", load_id)
-                .tag("data_type", "actual")
-                .field("command", command)
-                .field("power_kw", power_kw)
-                .field("is_on", is_on)
-                .field("is_evu_off", is_evu_off)
-                .field("scheduled_time", result["scheduled_time"])
-                .field("actual_time", result["actual_time"])
-                .field("delay_seconds", result["delay_seconds"])
-                .field("success", result["success"])
-                .field("reason", entry.get("reason", "unknown"))
-                .time(timestamp)
+            point = actual_point(
+                program_date,
+                load_id,
+                command,
+                result,
+                entry.get("reason", "unknown"),
+                load_power_kw,
             )
 
             # Get bucket name - supports both Config object and dict
@@ -426,6 +423,34 @@ class HeatingProgramExecutor:
 
         except Exception as e:
             logger.error(f"Failed to write execution to InfluxDB: {e}")
+
+    def record_pump_command(
+        self,
+        programs: list,
+        command: str,
+        result: dict,
+        reason: str,
+        due: Optional[dict] = None,
+    ) -> None:
+        """Write a pump command sent outside the program run, such as the hand-back
+        after a guard hold, as an "actual" point, so the pump history stays whole.
+        programs: oldest first. The one that holds `due` gives the date and power
+        (after midnight, yesterday's); without it, the last one with the pump."""
+        pumped = [p for p in programs if program_is_well_formed(p) and PUMP_LOAD in p["loads"]]
+        if due is not None and any(_holds_entry(p, due) for p in pumped):
+            pumped = [p for p in pumped if _holds_entry(p, due)]
+        if not pumped:
+            logger.error(f"No program with {PUMP_LOAD}: no actual point for {command} ({reason})")
+            return
+        program = pumped[-1]
+        try:
+            program_date = program["program_date"]
+            power_kw = float(program["loads"][PUMP_LOAD]["power_kw"])
+        except (KeyError, TypeError, ValueError, OverflowError) as e:
+            logger.error(f"No program_date or power_kw ({e!r}): no actual point for {command}")
+            return
+        entry = {"command": command, "reason": reason}
+        self._write_execution_to_influx(program_date, PUMP_LOAD, entry, result, power_kw)
 
     def handle_day_transition(
         self, today_program: dict, yesterday_program: Optional[dict] = None

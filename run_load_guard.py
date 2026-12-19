@@ -24,6 +24,7 @@ from src.common.atomic_json import write_json
 from src.common.config import get_config
 from src.common.control_lock import ControlLockTimeout, control_lock
 from src.common.influx_client import InfluxClient
+from src.common.local_time import HELSINKI
 from src.common.logger import setup_logger
 from src.common.watchdog import Watchdog
 from src.control import garage_controller as gc
@@ -31,6 +32,7 @@ from src.control import load_guard as lg
 from src.control import load_overrides as lo
 from src.control import power_cap as pc
 from src.control.hardware_implementations import GarageRelay, MockGarageRelay
+from src.control.load_control_points import actual_point
 from src.control.pump_controller import PumpController
 
 logger = setup_logger(__name__, "load_guard.log")
@@ -203,6 +205,22 @@ def _no_mark(stage: str) -> None:
     pass
 
 
+def shed_reason(verdict: lg.Verdict) -> str:
+    return f"cap_guard_{verdict.step_class or 'unknown'}"
+
+
+def pump_shed_point(now: float, reason: str) -> Point:
+    """The pump's ALE as a load_control "actual" point, beside the program's commands."""
+    result = {
+        "scheduled_time": int(now),
+        "actual_time": int(now),
+        "delay_seconds": 0,
+        "success": True,
+    }
+    day = datetime.datetime.fromtimestamp(now, HELSINKI).date().isoformat()
+    return actual_point(day, lo.PUMP, "ALE", result, reason, 0.0)
+
+
 def act(
     verdict: lg.Verdict,
     now: float,
@@ -214,7 +232,7 @@ def act(
     """Shed for real under the lock, each shed held to the hour's end.
     Returns the loads shed; a busy lock raises ControlLockTimeout."""
     until = lg.hour_start(now) + 3600
-    reason = f"cap_guard_{verdict.step_class or 'unknown'}"
+    reason = shed_reason(verdict)
     loads = {s.load for s in verdict.sheds}
     done = []
     mark("control lock")
@@ -337,13 +355,21 @@ def main(watchdog: Watchdog) -> int:
         if mode == "act":
             done = _act(config, verdict, now, staging, watchdog)
     watchdog.mark("InfluxDB write")
+    points = [("load_guard", verdict_point(verdict, now, sample, mode, done, waiting))]
+    if "pump_ale" in done:
+        # First: no later minute writes the pump's ALE again
+        points.insert(0, ("pump ALE", pump_shed_point(now, shed_reason(verdict))))
     try:
         influx = InfluxClient(config, timeout_ms=INFLUX_TIMEOUT_MS)
-        point = verdict_point(verdict, now, sample, mode, done, waiting)
-        # One try: a retry would not fit the deadline, and the next minute writes anew
-        influx.write_api.write(bucket=config.influxdb_bucket_load_control, record=point)
     except Exception as e:
-        logger.error(f"load_guard point not written: {e}")
+        logger.error(f"No InfluxDB client, points not written: {e}")
+        return 0
+    for name, point in points:
+        # One try each: a retry would not fit the deadline, and the next minute writes anew
+        try:
+            influx.write_api.write(bucket=config.influxdb_bucket_load_control, record=point)
+        except Exception as e:
+            logger.error(f"{name} point not written: {e}")
     return 0
 
 

@@ -215,6 +215,33 @@ class TestMain:
         line = run.write_api.write.call_args.kwargs["record"].to_line_protocol()
         assert f"waiting={'true' if blocked else 'false'}" in line
 
+    def _shed(self, run, monkeypatch, done):
+        monkeypatch.setattr(guard.requests, "get", Mock(return_value=_response(STATUS)))
+        guard.get_config().load_guard_section = {"mode": "act", "pump_ale_kw": 3.0}
+        sheds = (guard.lg.Shed("pump_ale", 3.0),)
+        verdict = guard.lg.Verdict(0.0, 9.0, 9.0, 7.4, "two_phase", sheds, True)
+        monkeypatch.setattr(guard.lg, "judge", lambda *args: verdict)
+        monkeypatch.setattr(guard, "_act", lambda *args: done)
+        assert guard.main(guard.Watchdog(60)) == 0
+        return [c.kwargs["record"].to_line_protocol() for c in run.write_api.write.call_args_list]
+
+    def test_a_pump_shed_is_written_as_an_actual_ale_beside_the_guard_point(self, run, monkeypatch):
+        lines = self._shed(run, monkeypatch, ["pump_ale"])
+        assert len(lines) == 2 and lines[1].startswith("load_guard,data_type=actual")
+        assert lines[0].startswith("load_control,data_type=actual,load_id=geothermal_pump")
+        assert 'command="ALE"' in lines[0] and 'reason="cap_guard_two_phase"' in lines[0]
+
+    def test_a_failed_pump_point_write_still_writes_the_guard_point(self, run, monkeypatch):
+        run.write_api.write = Mock(side_effect=[RuntimeError("timeout"), None])
+        lines = self._shed(run, monkeypatch, ["pump_ale"])
+        assert lines[1].startswith("load_guard,data_type=actual")
+
+    @pytest.mark.parametrize("done", [[], ["garage_off"]])
+    def test_a_shed_that_did_not_switch_the_pump_writes_no_actual_point(
+        self, run, monkeypatch, done
+    ):
+        assert len(self._shed(run, monkeypatch, done)) == 1
+
     def test_staging_reads_the_mock_pump_state(self, run, data, monkeypatch):
         monkeypatch.setattr(guard.requests, "get", Mock(return_value=_response(STATUS)))
         monkeypatch.setenv("STAGING_MODE", "true")

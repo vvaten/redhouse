@@ -58,6 +58,8 @@ LOCK_TIMEOUT_S = 120
 # A pre-pulse that starts after its ON quarter began has nothing to do
 PRE_PULSE_LOCK_TIMEOUT_S = 25
 OVERRIDES = Path(__file__).resolve().parent / "data" / "load_overrides.json"
+# The reason of the command that hands the pump back after a guard hold
+HOLD_OVER_REASON = "guard_hold_over"
 
 
 def parse_args():
@@ -164,6 +166,8 @@ def _restore_after_override(executor, programs: list, now: int) -> None:
     result = pump.execute_command(command, scheduled, now)
     if not result["success"]:
         logger.error(f"Could not apply {command} after the hold: {result['error']}")
+        return
+    executor.record_pump_command(programs, command, result, HOLD_OVER_REASON, due)
 
 
 def _print_execution_summary(summary: dict, program_date: str, dry_run: bool):

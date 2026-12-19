@@ -608,7 +608,10 @@ and execution tracking. New in the refactored system.
 
 **Measurement: `load_control`**
 
-One point per scheduled command per load.
+One point per scheduled command per load. The `actual` points are the commands
+sent. For the pump they also hold those sent outside the program run, with their
+own `reason`: the load guard's ALE (`cap_guard_<step>`), the hand-back after its
+hold (`guard_hold_over`), and a due ALE or EVU applied late (`missed_due_entry`).
 
 Tags:
 
