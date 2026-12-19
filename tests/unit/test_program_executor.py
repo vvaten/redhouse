@@ -848,3 +848,97 @@ class TestPeriodicPulseCountsFromTheLastRelease:
         now = 20_000 + PumpController.PULSE_DUE_AFTER
         assert executor.run_periodic_pulse(now, _pump_program((1000, "ON"))) is True
         assert pump.hardware.commands_executed == ["EVU", "ON"]
+
+
+class TestPumpCommandsOutsideTheProgramRun:
+    """A pump command sent outside the program run is written as an actual point,
+    so the pump history in load_control has every command."""
+
+    RESULT = {"success": True, "scheduled_time": 4000, "actual_time": 5000, "delay_seconds": 1000}
+
+    def _program(self, date, power=3.0):
+        program = _pump_program((1000, "ON"), (4000, "ALE"))
+        program["program_date"] = date
+        program["loads"]["geothermal_pump"]["power_kw"] = power
+        return program
+
+    def _lines(self, mock_influx_client):
+        write = mock_influx_client.return_value.write_with_retry
+        return [c.kwargs["record"].to_line_protocol() for c in write.call_args_list]
+
+    def test_the_point_takes_the_date_of_the_last_program(
+        self, mock_config, mock_influx_client, mock_load_controller
+    ):
+        executor = HeatingProgramExecutor(config=mock_config)
+        programs = [self._program("2026-12-11"), self._program("2026-12-12")]
+        executor.record_pump_command(programs, "ON", self.RESULT, "guard_hold_over")
+        [line] = self._lines(mock_influx_client)
+        assert "program_date=2026-12-12" in line and 'reason="guard_hold_over"' in line
+        assert 'command="ON"' in line and "power_kw=3," in line and "data_type=actual" in line
+
+    def test_without_a_dated_program_no_point_is_written(
+        self, mock_config, mock_influx_client, mock_load_controller
+    ):
+        executor = HeatingProgramExecutor(config=mock_config)
+        undated = _pump_program((1000, "ON"))
+        executor.record_pump_command([None, undated], "ALE", self.RESULT, "guard_hold_over")
+        assert self._lines(mock_influx_client) == []
+
+    def test_a_due_entry_the_periodic_check_applies_is_written(
+        self, mock_config, mock_influx_client, mock_load_controller
+    ):
+        executor = HeatingProgramExecutor(config=mock_config)
+        pump = executor.load_controller.pump_controller
+        pump.check_evu_cycle_needed = Mock(return_value=True)
+        pump.last_command_time = 500
+        pump.execute_command = Mock(return_value=self.RESULT)
+        assert executor.run_periodic_pulse(5000, self._program("2026-12-12")) is True
+        [line] = self._lines(mock_influx_client)
+        assert 'command="ALE"' in line and 'reason="missed_due_entry"' in line
+
+    def test_a_failed_late_entry_is_not_written(
+        self, mock_config, mock_influx_client, mock_load_controller
+    ):
+        executor = HeatingProgramExecutor(config=mock_config)
+        pump = executor.load_controller.pump_controller
+        pump.check_evu_cycle_needed = Mock(return_value=True)
+        pump.last_command_time = 500
+        pump.execute_command = Mock(return_value={**self.RESULT, "success": False, "error": "i2c"})
+        assert executor.run_periodic_pulse(5000, self._program("2026-12-12")) is False
+        assert self._lines(mock_influx_client) == []
+
+    def test_a_power_that_is_no_finite_number_writes_no_point_and_raises_nothing(
+        self, mock_config, mock_influx_client, mock_load_controller
+    ):
+        executor = HeatingProgramExecutor(config=mock_config)
+        for power in ("abc", None, 10**400):
+            program = self._program("2026-12-12", power=power)
+            executor.record_pump_command([program], "ON", self.RESULT, "guard_hold_over")
+        assert self._lines(mock_influx_client) == []
+
+    def test_the_program_that_holds_the_due_entry_gives_the_date(
+        self, mock_config, mock_influx_client, mock_load_controller
+    ):
+        executor = HeatingProgramExecutor(config=mock_config)
+        yesterday, today = self._program("2026-12-12"), self._program("2026-12-13")
+        due = yesterday["loads"]["geothermal_pump"]["schedule"][-1]
+        executor.record_pump_command([yesterday, today], "ALE", self.RESULT, "x", due)
+        [line] = self._lines(mock_influx_client)
+        assert "program_date=2026-12-12" in line
+
+    def test_a_late_entry_of_yesterday_takes_yesterdays_date(
+        self, mock_config, mock_influx_client, mock_load_controller
+    ):
+        """After midnight the due ALE is yesterday's last entry, not today's."""
+        executor = HeatingProgramExecutor(config=mock_config)
+        pump = executor.load_controller.pump_controller
+        pump.check_evu_cycle_needed = Mock(return_value=True)
+        pump.last_command_time = 500
+        pump.execute_command = Mock(return_value=self.RESULT)
+        today = self._program("2026-12-13")
+        today["loads"]["geothermal_pump"]["schedule"] = [
+            {"timestamp": 9000, "command": "ON", "local_time": "9000"}
+        ]
+        assert executor.run_periodic_pulse(5000, today, self._program("2026-12-12")) is True
+        [line] = self._lines(mock_influx_client)
+        assert "program_date=2026-12-12" in line

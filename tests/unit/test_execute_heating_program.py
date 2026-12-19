@@ -215,6 +215,23 @@ class TestGuardHold:
         wrapper._restore_after_override(executor, [], 2005)
         pump.execute_command.assert_called_once_with("ON", 100, 2005)
 
+    def test_the_command_after_the_hold_is_written_to_the_history(self, tmp_path, monkeypatch):
+        self._hold(tmp_path / "o.json", 1000, 2000)
+        monkeypatch.setattr(wrapper, "OVERRIDES", tmp_path / "o.json")
+        executor, pump = self._executor()
+        wrapper._restore_after_override(executor, ["today"], 2005)
+        executor.record_pump_command.assert_called_once_with(
+            ["today"], "ON", {"success": True}, "guard_hold_over", executor.due_pump_entry()
+        )
+
+    def test_a_failed_command_after_the_hold_is_not_written(self, tmp_path, monkeypatch):
+        self._hold(tmp_path / "o.json", 1000, 2000)
+        monkeypatch.setattr(wrapper, "OVERRIDES", tmp_path / "o.json")
+        executor, pump = self._executor()
+        pump.execute_command = Mock(return_value={"success": False, "error": "i2c"})
+        wrapper._restore_after_override(executor, ["today"], 2005)
+        executor.record_pump_command.assert_not_called()
+
     def test_after_a_reboot_the_hold_is_still_handed_back(self, tmp_path, monkeypatch):
         """The boot restore re-applies the hold's ALE with a time after the hold."""
         self._hold(tmp_path / "o.json", 1000, 2000)
