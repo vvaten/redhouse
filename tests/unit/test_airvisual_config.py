@@ -76,6 +76,12 @@ def test_a_relative_shared_dir_is_refused():
         validate_air_quality_section(_section(shared_dir="airvisual_outdoor"))
 
 
+def test_the_pi_path_and_a_native_absolute_path_are_both_accepted(tmp_path):
+    for shared_dir in ("/var/lib/redhouse-shared/airvisual_outdoor", str(tmp_path)):
+        section = validate_air_quality_section(_section(shared_dir=shared_dir))
+        assert section["shared_dir"] == shared_dir
+
+
 @pytest.mark.parametrize("key", POSITIVE_INT_KEYS)
 @pytest.mark.parametrize("value", [0, -5, 1.5, "20", True, None])
 def test_a_count_or_duration_must_be_a_positive_integer(key, value):

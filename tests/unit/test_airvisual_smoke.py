@@ -683,7 +683,7 @@ class TestMain:
 
     def run_main(self, config, *arguments):
         # The JSON log goes to a relative directory
-        self.monkeypatch.chdir(config.smoke_hold_section["state_file"].rsplit("/", 1)[0])
+        self.monkeypatch.chdir(Path(config.smoke_hold_section["state_file"]).parent)
         fetch = MagicMock(side_effect=lambda: asyncio.sleep(0, reply_at(REPLY_TIME_S, plume_at)))
         client = MagicMock()
         client.query_with_retry.return_value = []

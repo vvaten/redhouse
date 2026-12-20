@@ -760,9 +760,9 @@ class TestSettings:
         with pytest.raises(ValueError, match="poll_interval_s"):
             pro.validate_settings({**SECTION, "poll_interval_s": value})
 
-    def test_a_relative_path_is_relative_to_the_repository(self):
+    def test_a_relative_path_is_relative_to_the_repository(self, tmp_path):
         assert pro.resolve_path("data/x.json") == pro.REPO / "data" / "x.json"
-        assert str(pro.resolve_path("/var/x.json")) == "/var/x.json"
+        assert pro.resolve_path(str(tmp_path / "x.json")) == tmp_path / "x.json"
 
 
 class TestMain:

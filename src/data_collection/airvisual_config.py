@@ -3,7 +3,7 @@
 import bisect
 import datetime
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Union
 
 # In shared_dir: the logger holds the lock for its life, and keeps its rate state
@@ -115,6 +115,12 @@ def _check_timestamp_phase(section: dict) -> None:
             )
 
 
+def _check_shared_dir(shared_dir: str) -> None:
+    # The Pi path, or a native one: the offline tools read the Pi config on Windows
+    if not (PurePosixPath(shared_dir).is_absolute() or Path(shared_dir).is_absolute()):
+        raise ValueError(f"air_quality.shared_dir '{shared_dir}' must be absolute")
+
+
 def validate_air_quality_section(section: dict) -> dict:
     """The section with the location table parsed; a missing key raises ValueError."""
     for key in SCALAR_KEYS + LIST_KEYS:
@@ -125,8 +131,7 @@ def validate_air_quality_section(section: dict) -> dict:
             f"air_quality.phase_mode '{section['phase_mode']}' must be one of "
             f"{', '.join(PHASE_MODES)}"
         )
-    if not PurePosixPath(str(section["shared_dir"])).is_absolute():
-        raise ValueError(f"air_quality.shared_dir '{section['shared_dir']}' must be absolute")
+    _check_shared_dir(str(section["shared_dir"]))
     for key in POSITIVE_INT_KEYS:
         _int_at_least(section, key, 1)
     for key in ("day_interval_s", "night_interval_s", "sweep_interval_s"):
