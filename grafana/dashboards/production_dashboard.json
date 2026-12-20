@@ -72,6 +72,42 @@
                     "query": "from(bucket: \"load_control\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"hot_water_cycle\" and r.data_type == \"actual\" and r._field == \"kind\")\n  |> filter(fn: (r) => r._value == \"heater_run\")",
                     "refId": "Anno"
                 }
+            },
+            {
+                "datasource": {
+                    "type": "influxdb",
+                    "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+                },
+                "enable": true,
+                "filter": {
+                    "exclude": false,
+                    "ids": [
+                        35,
+                        36,
+                        37
+                    ]
+                },
+                "hide": false,
+                "iconColor": "red",
+                "mappings": {
+                    "time": {
+                        "source": "field",
+                        "value": "_time"
+                    },
+                    "timeEnd": {
+                        "source": "field",
+                        "value": "stop"
+                    },
+                    "text": {
+                        "source": "field",
+                        "value": "text"
+                    }
+                },
+                "name": "Smoke event (dry run)",
+                "target": {
+                    "query": "import \"date\"\n\nreadStop = if date.add(d: 12h, to: v.timeRangeStop) > now() then now() else date.add(d: 12h, to: v.timeRangeStop)\n\nfrom(bucket: \"load_control\")\n  |> range(start: date.sub(d: 12h, from: v.timeRangeStart), stop: readStop)\n  |> filter(fn: (r) => r._measurement == \"load_control\" and r.load_id == \"ac_smoke\" and r.data_type == \"actual\")\n  |> filter(fn: (r) => r._field == \"state\" or r._field == \"would_off\" or r._field == \"reason\" or r._field == \"excess\")\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group()\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with event: if r.would_off == 1 then 1 else 0, is_end: if r.reason == \"cleared\" or r.reason == \"manual_on\" then 1 else 0}))\n  |> cumulativeSum(columns: [\"event\"])\n  |> filter(fn: (r) => r.event > 0)\n  |> group(columns: [\"event\"])\n  |> sort(columns: [\"_time\"])\n  |> reduce(\n      identity: {n: 0, start: time(v: 0), stop: time(v: 0), ended: 0, closed: 0, peak: 0.0, end_reason: \"\"},\n      fn: (r, accumulator) => ({\n          n: accumulator.n + 1,\n          start: if accumulator.n == 0 then r._time else accumulator.start,\n          stop: if accumulator.closed == 0 and (r.state == 1 or r.is_end == 1) then r._time else accumulator.stop,\n          ended: if accumulator.closed == 0 and r.is_end == 1 then 1 else accumulator.ended,\n          closed: if accumulator.closed == 1 or r.state == 0 then 1 else 0,\n          peak: if accumulator.closed == 0 and r.state == 1 and exists r.excess and r.excess > accumulator.peak then r.excess else accumulator.peak,\n          end_reason: if accumulator.closed == 0 and r.is_end == 1 then r.reason else accumulator.end_reason,\n      }),\n  )\n  |> group()\n  |> map(fn: (r) => ({r with going: r.closed == 0 and int(v: now()) - int(v: r.stop) < int(v: 2h)}))\n  |> map(fn: (r) => ({\n      _time: r.start,\n      stop: if r.going then now() else r.stop,\n      peak: r.peak,\n      outcome: if r.ended == 1 then r.end_reason else if r.going then \"ongoing\" else \"unknown\",\n  }))\n  |> filter(fn: (r) => r._time <= v.timeRangeStop and r.stop >= v.timeRangeStart)\n  |> map(fn: (r) => ({r with text: \"Smoke, dry run: would turn the ventilation off. Peak \"\n      + string(v: r.peak) + \" ug/m3 over the baseline, \" + r.outcome}))",
+                    "refId": "Anno"
+                }
             }
         ]
     },
@@ -1883,6 +1919,14 @@
                     },
                     "query": "from(bucket: \"weather\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"weather\")\n  |> filter(fn: (r) => r[\"_field\"] == \"air_temperature\" or r[\"_field\"] == \"Air temperature\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> yield(name: \"forecast\")",
                     "refId": "B"
+                },
+                {
+                    "datasource": {
+                        "type": "influxdb",
+                        "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+                    },
+                    "query": "from(bucket: \"air_quality\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"airvisual_outdoor\" and (r._field == \"temp_c\"))\n  |> filter(fn: (r) => r.location != \"indoor\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"AirVisual (\" + r.location + \")\"}))\n  |> keep(columns: [\"_time\", \"_field\", \"_value\"])",
+                    "refId": "C"
                 }
             ],
             "title": "Outdoor Temperatures",
@@ -3322,6 +3366,14 @@
                     },
                     "query": "import \"strings\"\n\npastStop = if v.timeRangeStop > now() then now() else v.timeRangeStop\nwindowDuration = int(v: pastStop) - int(v: v.timeRangeStart)\ntwoDaysNs = int(v: 48h)\neighDaysNs = int(v: 8d)\n\nrawStart = if windowDuration <= twoDaysNs then v.timeRangeStart else 1970-01-01T00:00:00Z\nrawStop = if windowDuration <= twoDaysNs then v.timeRangeStop else 1970-01-01T00:00:01Z\nt2Start = if windowDuration > twoDaysNs and windowDuration <= eighDaysNs then v.timeRangeStart else 1970-01-01T00:00:00Z\nt2Stop = if windowDuration > twoDaysNs and windowDuration <= eighDaysNs then v.timeRangeStop else 1970-01-01T00:00:01Z\nt3Start = if windowDuration > eighDaysNs then v.timeRangeStart else 1970-01-01T00:00:00Z\nt3Stop = if windowDuration > eighDaysNs then v.timeRangeStop else 1970-01-01T00:00:01Z\n\nraw = from(bucket: \"temperatures\")\n  |> range(start: rawStart, stop: rawStop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"humidities\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n\nt2 = from(bucket: \"analytics_15min\")\n  |> range(start: t2Start, stop: t2Stop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"analytics\")\n  |> filter(fn: (r) => r[\"_field\"] =~ /^hum_/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: strings.trimPrefix(v: r._field, prefix: \"hum_\")}))\n\nt3 = from(bucket: \"analytics_1hour\")\n  |> range(start: t3Start, stop: t3Stop)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"analytics\")\n  |> filter(fn: (r) => r[\"_field\"] =~ /^hum_/)\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: strings.trimPrefix(v: r._field, prefix: \"hum_\")}))\n\nunion(tables: [raw, t2, t3])\n  |> yield(name: \"mean\")",
                     "refId": "A"
+                },
+                {
+                    "datasource": {
+                        "type": "influxdb",
+                        "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+                    },
+                    "query": "from(bucket: \"air_quality\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"airvisual_outdoor\" and (r._field == \"humidity\"))\n  |> filter(fn: (r) => r.location != \"indoor\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"AirVisual (\" + r.location + \")\"}))\n  |> keep(columns: [\"_time\", \"_field\", \"_value\"])",
+                    "refId": "B"
                 }
             ],
             "title": "Humidity",
@@ -5154,6 +5206,323 @@
             ],
             "title": "Next Legionella Boost",
             "type": "stat"
+        },
+        {
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 104
+            },
+            "id": 34,
+            "panels": [],
+            "title": "Air quality",
+            "type": "row"
+        },
+        {
+            "datasource": {
+                "type": "influxdb",
+                "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 0,
+                        "showPoints": "never",
+                        "spanNulls": false,
+                        "lineInterpolation": "linear"
+                    },
+                    "unit": "suffix: ug/m3",
+                    "min": 0
+                },
+                "overrides": [
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "Smoke detector baseline"
+                        },
+                        "properties": [
+                            {
+                                "id": "custom.lineStyle",
+                                "value": {
+                                    "fill": "dash",
+                                    "dash": [
+                                        10,
+                                        10
+                                    ]
+                                }
+                            },
+                            {
+                                "id": "color",
+                                "value": {
+                                    "fixedColor": "#808080",
+                                    "mode": "fixed"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            "gridPos": {
+                "h": 9,
+                "w": 24,
+                "x": 0,
+                "y": 105
+            },
+            "id": 35,
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "none"
+                }
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "influxdb",
+                        "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+                    },
+                    "query": "indoor = from(bucket: \"air_quality\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"airvisual_pro\" and (r._field == \"pm25\"))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"Indoor PM2.5 (\" + r.location + \")\"}))\n  |> keep(columns: [\"_time\", \"_field\", \"_value\"])\n\noutdoor = from(bucket: \"air_quality\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"airvisual_outdoor\" and (r._field == \"pm25\"))\n  |> filter(fn: (r) => r.location != \"indoor\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"Outdoor PM2.5 (\" + r.location + \")\"}))\n  |> keep(columns: [\"_time\", \"_field\", \"_value\"])\n\nbase = from(bucket: \"load_control\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"load_control\" and r.load_id == \"ac_smoke\" and r.data_type == \"actual\" and r._field == \"base\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"Smoke detector baseline\"}))\n  |> keep(columns: [\"_time\", \"_field\", \"_value\"])\n\nunion(tables: [indoor, outdoor, base])",
+                    "refId": "A"
+                }
+            ],
+            "title": "PM2.5 Indoor and Outdoor",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {
+                "type": "influxdb",
+                "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 0,
+                        "showPoints": "never",
+                        "spanNulls": false,
+                        "lineInterpolation": "linear"
+                    },
+                    "unit": "suffix: ug/m3",
+                    "min": 0
+                },
+                "overrides": [
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "Indoor CO2"
+                        },
+                        "properties": [
+                            {
+                                "id": "unit",
+                                "value": "ppm"
+                            },
+                            {
+                                "id": "min",
+                                "value": 400
+                            },
+                            {
+                                "id": "custom.axisPlacement",
+                                "value": "right"
+                            },
+                            {
+                                "id": "custom.thresholdsStyle",
+                                "value": {
+                                    "mode": "dashed+area"
+                                }
+                            },
+                            {
+                                "id": "thresholds",
+                                "value": {
+                                    "mode": "absolute",
+                                    "steps": [
+                                        {
+                                            "color": "transparent",
+                                            "value": null
+                                        },
+                                        {
+                                            "color": "orange",
+                                            "value": 1000
+                                        }
+                                    ]
+                                }
+                            },
+                            {
+                                "id": "color",
+                                "value": {
+                                    "fixedColor": "purple",
+                                    "mode": "fixed"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 114
+            },
+            "id": 36,
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "none"
+                }
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "influxdb",
+                        "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+                    },
+                    "query": "from(bucket: \"air_quality\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"airvisual_pro\" and (r._field == \"co2\" or r._field == \"pm10\" or r._field == \"pm1\"))\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"Indoor \" + (if r._field == \"co2\" then \"CO2\" else if r._field == \"pm10\" then \"PM10\" else \"PM1\")}))\n  |> keep(columns: [\"_time\", \"_field\", \"_value\"])",
+                    "refId": "A"
+                }
+            ],
+            "title": "Indoor Air (office)",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {
+                "type": "influxdb",
+                "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 0,
+                        "showPoints": "never",
+                        "spanNulls": false,
+                        "lineInterpolation": "linear"
+                    },
+                    "unit": "suffix: ug/m3",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 114
+            },
+            "id": 37,
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "none"
+                }
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "influxdb",
+                        "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+                    },
+                    "query": "from(bucket: \"air_quality\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"airvisual_outdoor\" and (r._field == \"pm25\" or r._field == \"pm10\" or r._field == \"pm1\"))\n  |> filter(fn: (r) => r.location != \"indoor\")\n  |> aggregateWindow(every: v.windowPeriod, fn: mean, createEmpty: false)\n  |> map(fn: (r) => ({r with _field: \"Outdoor \" + (if r._field == \"pm25\" then \"PM2.5\" else if r._field == \"pm10\" then \"PM10\" else \"PM1\") + \" (\" + r.location + \")\"}))\n  |> keep(columns: [\"_time\", \"_field\", \"_value\"])",
+                    "refId": "A"
+                }
+            ],
+            "title": "Outdoor PM",
+            "type": "timeseries"
+        },
+        {
+            "datasource": {
+                "type": "influxdb",
+                "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "custom": {
+                        "align": "auto"
+                    }
+                },
+                "overrides": [
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "Minutes"
+                        },
+                        "properties": [
+                            {
+                                "id": "decimals",
+                                "value": 0
+                            }
+                        ]
+                    },
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "Peak over baseline"
+                        },
+                        "properties": [
+                            {
+                                "id": "decimals",
+                                "value": 0
+                            },
+                            {
+                                "id": "unit",
+                                "value": "suffix: ug/m3"
+                            }
+                        ]
+                    }
+                ]
+            },
+            "gridPos": {
+                "h": 7,
+                "w": 24,
+                "x": 0,
+                "y": 122
+            },
+            "id": 38,
+            "options": {
+                "showHeader": true,
+                "cellHeight": "sm"
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "influxdb",
+                        "uid": "f8c1fc69-7479-4116-9d8d-4b2802a54f10"
+                    },
+                    "query": "import \"date\"\n\nreadStop = if date.add(d: 12h, to: v.timeRangeStop) > now() then now() else date.add(d: 12h, to: v.timeRangeStop)\n\nfrom(bucket: \"load_control\")\n  |> range(start: date.sub(d: 12h, from: v.timeRangeStart), stop: readStop)\n  |> filter(fn: (r) => r._measurement == \"load_control\" and r.load_id == \"ac_smoke\" and r.data_type == \"actual\")\n  |> filter(fn: (r) => r._field == \"state\" or r._field == \"would_off\" or r._field == \"reason\" or r._field == \"excess\")\n  |> pivot(rowKey: [\"_time\"], columnKey: [\"_field\"], valueColumn: \"_value\")\n  |> group()\n  |> sort(columns: [\"_time\"])\n  |> map(fn: (r) => ({r with event: if r.would_off == 1 then 1 else 0, is_end: if r.reason == \"cleared\" or r.reason == \"manual_on\" then 1 else 0}))\n  |> cumulativeSum(columns: [\"event\"])\n  |> filter(fn: (r) => r.event > 0)\n  |> group(columns: [\"event\"])\n  |> sort(columns: [\"_time\"])\n  |> reduce(\n      identity: {n: 0, start: time(v: 0), stop: time(v: 0), ended: 0, closed: 0, peak: 0.0, end_reason: \"\"},\n      fn: (r, accumulator) => ({\n          n: accumulator.n + 1,\n          start: if accumulator.n == 0 then r._time else accumulator.start,\n          stop: if accumulator.closed == 0 and (r.state == 1 or r.is_end == 1) then r._time else accumulator.stop,\n          ended: if accumulator.closed == 0 and r.is_end == 1 then 1 else accumulator.ended,\n          closed: if accumulator.closed == 1 or r.state == 0 then 1 else 0,\n          peak: if accumulator.closed == 0 and r.state == 1 and exists r.excess and r.excess > accumulator.peak then r.excess else accumulator.peak,\n          end_reason: if accumulator.closed == 0 and r.is_end == 1 then r.reason else accumulator.end_reason,\n      }),\n  )\n  |> group()\n  |> map(fn: (r) => ({r with going: r.closed == 0 and int(v: now()) - int(v: r.stop) < int(v: 2h)}))\n  |> map(fn: (r) => ({\n      _time: r.start,\n      stop: if r.going then now() else r.stop,\n      peak: r.peak,\n      outcome: if r.ended == 1 then r.end_reason else if r.going then \"ongoing\" else \"unknown\",\n  }))\n  |> filter(fn: (r) => r._time <= v.timeRangeStop and r.stop >= v.timeRangeStart)\n  |> map(fn: (r) => ({r with minutes: float(v: int(v: r.stop) - int(v: r._time)) / 60000000000.0}))\n  |> sort(columns: [\"_time\"], desc: true)\n  |> keep(columns: [\"_time\", \"stop\", \"minutes\", \"peak\", \"outcome\"])\n  |> rename(columns: {_time: \"Start\", stop: \"Stop\", minutes: \"Minutes\", peak: \"Peak over baseline\", outcome: \"End\"})",
+                    "refId": "A"
+                }
+            ],
+            "title": "Smoke Events (dry run)",
+            "type": "table"
         }
     ],
     "preload": false,

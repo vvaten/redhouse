@@ -25,6 +25,14 @@ LOAD_CONTROL_BUCKET = {
     "production_dashboard.json": "load_control",
     "staging_dashboard.json": "load_control_staging",
 }
+# Staging reads the production air data too: the staging buckets get only copies made
+# at a staging deploy, and the data of a staging logger that runs now and then
+AIR_QUALITY_BUCKET = {
+    "production_dashboard.json": "air_quality",
+    "staging_dashboard.json": "air_quality",
+}
+SMOKE_BUCKET = "load_control"
+AIR_PANELS = ("PM2.5 Indoor and Outdoor", "Indoor Air (office)", "Outdoor PM")
 
 
 def _panels(name):
@@ -163,6 +171,63 @@ def test_next_boost_sits_beside_hot_water_and_ignores_the_time_range(name):
     props = {p["id"]: p["value"] for p in _override(stat, "byName", "boost_due")["properties"]}
     texts = {k: v["text"] for k, v in props["mappings"][0]["options"].items()}
     assert texts == {"0": "No", "1": "Yes, due now"}
+
+
+@pytest.mark.parametrize("name", sorted(AIR_QUALITY_BUCKET))
+def test_the_air_quality_row_reads_the_airvisual_devices(name):
+    panels = _panels(name)
+    assert panels["Air quality"]["type"] == "row"
+    source = f'from(bucket: "{AIR_QUALITY_BUCKET[name]}")'
+    pm25 = _target(panels["PM2.5 Indoor and Outdoor"], "A")["query"]
+    assert pm25.count(source) == 2 and '"airvisual_pro"' in pm25 and '"airvisual_outdoor"' in pm25
+    # The detector baseline shows why a smoke event started
+    assert f'from(bucket: "{SMOKE_BUCKET}")' in pm25 and 'r._field == "base"' in pm25
+    assert '"airvisual_pro"' in _target(panels["Indoor Air (office)"], "A")["query"]
+    assert '"airvisual_outdoor"' in _target(panels["Outdoor PM"], "A")["query"]
+    co2 = _override(panels["Indoor Air (office)"], "byName", "Indoor CO2")["properties"]
+    assert {"id": "unit", "value": "ppm"} in co2
+
+
+@pytest.mark.parametrize("name", sorted(AIR_QUALITY_BUCKET))
+def test_the_outdoor_device_shows_nothing_from_its_indoor_spell(name):
+    """It stood indoors from 2025-12-31 to 2026-01-19."""
+    panels = _panels(name)
+    targets = [
+        ("Outdoor Temperatures", "C"),
+        ("Humidity", "B"),
+        ("PM2.5 Indoor and Outdoor", "A"),
+        ("Outdoor PM", "A"),
+    ]
+    for title, ref in targets:
+        query = _target(panels[title], ref)["query"]
+        assert f'from(bucket: "{AIR_QUALITY_BUCKET[name]}")' in query, title
+        assert 'r.location != "indoor"' in query, title
+
+
+@pytest.mark.parametrize("name", sorted(AIR_QUALITY_BUCKET))
+def test_a_smoke_event_is_a_band_on_the_air_quality_panels_only(name):
+    dashboard = json.loads((DASHBOARDS / name).read_text(encoding="utf-8"))
+    smoke = [a for a in dashboard["annotations"]["list"] if a["name"].startswith("Smoke")]
+    assert len(smoke) == 1
+    panels = _panels(name)
+    assert smoke[0]["filter"] == {"exclude": False, "ids": [panels[t]["id"] for t in AIR_PANELS]}
+    assert smoke[0]["mappings"]["timeEnd"] == {"source": "field", "value": "stop"}
+    query = smoke[0]["target"]["query"]
+    events = _target(panels["Smoke Events (dry run)"], "A")["query"]
+    for flux in (query, events):
+        assert f'from(bucket: "{SMOKE_BUCKET}")' in flux
+        assert 'r.load_id == "ac_smoke"' in flux
+        # Start: the only step with would_off; stop: the step that ends the hold
+        assert "if r.would_off == 1 then 1 else 0" in flux
+        assert 'r.reason == "cleared" or r.reason == "manual_on"' in flux
+        # 12 h on each side of the range, never past now
+        assert "range(start: date.sub(d: 12h, from: v.timeRangeStart), stop: readStop)" in flux
+        assert "date.add(d: 12h, to: v.timeRangeStop) > now() then now()" in flux
+        # A hold reset with no end point stops at its last active point, not at now:
+        # an idle point closes the event, and so do 2 h with no point
+        assert "closed: if accumulator.closed == 1 or r.state == 0 then 1 else 0" in flux
+        assert "going: r.closed == 0 and int(v: now()) - int(v: r.stop) < int(v: 2h)" in flux
+        assert 'else if r.going then "ongoing" else "unknown"' in flux
 
 
 def test_production_and_staging_have_the_same_panels_and_queries():
