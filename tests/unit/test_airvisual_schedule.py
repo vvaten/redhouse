@@ -274,16 +274,36 @@ class TestRateRules:
         assert state["not_before"] == 0.0
         assert sched.next_poll(1002.0, state, settings, unscheduled=True).when == 1120.0
 
-    def test_at_0_the_next_call_waits_for_the_end_of_the_window(self):
-        """The window starts at the reply that counted 29; it ends 3600 s later."""
+    def test_at_0_the_next_call_waits_for_the_next_full_hour(self):
+        settings = make_settings()
+        first = 7200.0 + 20
+        state = sched.record_call(sched.initial_state(), settings, first, ok(29), first + 1)
+        for number, remaining in enumerate(range(28, -1, -1), start=1):
+            when = first + 120 * number
+            state = sched.record_call(state, settings, when, ok(remaining), when + 1)
+        assert (state["window_start"], state["window_remaining"]) == (first + 1, 0)
+        assert state["not_before"] == 10800.0
+        assert sched.next_poll(10000.0, state, settings, unscheduled=True).when == 10800.0 + 20
+
+    def test_a_night_call_in_the_previous_hour_does_not_delay_the_day(self):
+        """Both night calls count 29: the 07:00 call is in a new hour, so the
+        window that runs out at 07:58 ends at 08:00."""
+        settings = make_settings()
+        night = local_s(2026, 12, 19, 6, 20) + 20
+        state = sched.record_call(sched.initial_state(), settings, night, ok(29), night + 1)
+        first = local_s(2026, 12, 19, 7, 0) + 20
+        for number, remaining in enumerate(range(29, -1, -1)):
+            when = first + 120 * number
+            state = sched.record_call(state, settings, when, ok(remaining), when + 1)
+        assert state["not_before"] == local_s(2026, 12, 19, 8, 0)
+        poll = sched.next_poll(first + 120 * 29 + 1, state, settings)
+        assert poll.when == local_s(2026, 12, 19, 8, 0) + 20
+
+    def test_an_equal_count_in_a_later_hour_starts_a_new_window(self):
         settings = make_settings()
         state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(29), 1001.0)
-        for number, remaining in enumerate(range(28, -1, -1), start=1):
-            when = 1000.0 + 120 * number
-            state = sched.record_call(state, settings, when, ok(remaining), when + 1)
-        assert (state["window_start"], state["window_remaining"]) == (1001.0, 0)
-        assert state["not_before"] == 1001.0 + sched.WINDOW_S
-        assert sched.next_poll(4000.0, state, settings, unscheduled=True).when == 4601.0
+        state = sched.record_call(state, settings, 3700.0, ok(29), 3701.0)
+        assert state["window_start"] == 3701.0
 
     def test_a_higher_count_starts_a_new_window_at_its_reply(self):
         settings = make_settings()
@@ -305,11 +325,13 @@ class TestRateRules:
         state = sched.record_call(state, settings, 4700.0, ok(29), 4701.0)
         assert state["window_start"] == 4701.0
 
-    def test_a_reply_at_the_window_end_starts_a_new_window(self):
+    def test_a_reply_at_the_full_hour_starts_a_new_window(self):
         settings = make_settings()
         state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(5), 1001.0)
-        state = sched.record_call(state, settings, 4600.0, ok(5), 1001.0 + sched.WINDOW_S)
-        assert state["window_start"] == 1001.0 + sched.WINDOW_S
+        state = sched.record_call(state, settings, 3500.0, ok(5), 3599.5)
+        assert state["window_start"] == 1001.0
+        state = sched.record_call(state, settings, 3599.0, ok(5), 3600.0)
+        assert state["window_start"] == 3600.0
 
     def test_a_reply_without_a_count_keeps_the_window(self):
         settings = make_settings()
@@ -317,25 +339,39 @@ class TestRateRules:
         state = sched.record_call(state, settings, 1200.0, ok(), 1201.0)
         assert (state["window_start"], state["window_remaining"]) == (1001.0, 5)
 
-    def test_a_first_count_below_29_starts_the_window_at_that_reply(self):
-        """After a restart the real start is earlier, so the end is late, never early."""
+    def test_a_first_count_of_0_waits_for_the_next_full_hour(self):
         settings = make_settings()
         state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(0), 1001.0)
-        assert state["not_before"] == 1001.0 + sched.WINDOW_S
+        assert state["not_before"] == 3600.0
+        assert sched.next_poll(1002.0, state, settings, unscheduled=True).when == 3600.0
 
-    def test_at_0_after_the_stored_window_ended_the_wait_is_an_hour_from_that_reply(self):
-        """A reset went unseen: the real start is earlier, so the end is late, never early."""
+    def test_a_0_just_after_the_hour_retries_after_the_reset_guard(self):
+        """The call may have counted in the old hour, or the server reset late."""
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 3600.0, ok(0), 3605.0)
+        assert state["not_before"] == 3600.0 + sched.RESET_GUARD_S
+
+    def test_a_0_after_the_reset_guard_waits_for_the_next_full_hour(self):
+        settings = make_settings()
+        state = sched.record_call(sched.initial_state(), settings, 3618.0, ok(0), 3620.0)
+        assert state["not_before"] == 7200.0
+
+    def test_at_0_after_the_stored_window_ended_the_wait_ends_at_the_next_full_hour(self):
         settings = make_settings()
         state = {**sched.initial_state(), "window_start": 0.0, "window_remaining": 1}
         state = sched.record_call(state, settings, 5000.0, ok(0), 5001.0)
-        assert state["not_before"] == 5001.0 + sched.WINDOW_S
+        assert (state["window_start"], state["not_before"]) == (5001.0, 7200.0)
 
     def test_an_error_reply_at_0_also_waits_for_the_end_of_the_window(self):
         settings = make_settings()
         state = sched.record_call(sched.initial_state(), settings, 1000.0, ok(3), 1001.0)
         outcome = sched.Outcome(sched.ERROR, remaining=0)
         state = sched.record_call(state, settings, 1200.0, outcome, 1201.0)
-        assert state["not_before"] == 1001.0 + sched.WINDOW_S
+        assert state["not_before"] == 3600.0
+
+    @pytest.mark.parametrize("start, end", [(0.0, 3600.0), (3599.9, 3600.0), (3600.0, 7200.0)])
+    def test_the_window_ends_at_the_next_full_hour(self, start, end):
+        assert sched.window_end(start) == end
 
     def test_a_429_at_0_keeps_its_own_back_off(self):
         settings = make_settings()
