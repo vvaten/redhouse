@@ -350,8 +350,8 @@ class TestRateState:
     def test_at_0_the_next_call_waits_for_the_window_end_and_says_so(self, caplog):
         harness = Harness([good(remaining="29"), good(remaining="0"), good()])
         harness.run(3)
-        first_reply_s = harness.fetch_starts[0] + harness.fetch_s
-        assert harness.fetch_starts[2] >= first_reply_s + sched.WINDOW_S
+        wait_end_s = sched.budget_wait_end(harness.fetch_starts[1] + harness.fetch_s)
+        assert wait_end_s <= harness.fetch_starts[2] < wait_end_s + 125 + 5
         assert "No IQAir call left in this window" in caplog.text
 
     def test_once_refuses_a_call_the_rate_rules_hold_back(self):

@@ -13,6 +13,9 @@
   - To commit with failing tests or lint, only when the human operator asks: REDHOUSE_ALLOW_FAILING_CHECKS=1 git commit ... It keeps the secret checks.
   - Never use git commit --no-verify: it skips the secret checks too.
   - A secret found by the hook or by the CI "secrets" job: tell the human operator, who rotates it. Only a revoked value or a placeholder may go into .gitleaksignore.
+- Every test must pass on Windows (the development machine) and on Linux (the Pi, Ubuntu CI). A test that passes on one platform only is a defect: fix it, never commit past it.
+  - In tests, make paths with tmp_path and pathlib (Path(...).parent, the / operator). Never use "/var/..." as an example absolute path, and never split a path on "/".
+  - A config check for an absolute Pi path must also accept a native absolute path: the offline tools read the Pi config on Windows.
 - When committing, NEVER use git add -A or git add . - always add files individually
 - Do not use default values in Dict().get(key, ...) unless explicitly requested by human operator. Check the output if the key was found and show error message and abort program run if that happens.
 - Always place imports at the top of the file, never inside functions. Use the standard Python import ordering: stdlib, third-party, local.

@@ -18,7 +18,10 @@ OK = "ok"
 RATE_LIMITED = "rate_limited"
 ERROR = "error"
 
+# The device API resets its call count at the top of every clock hour
 WINDOW_S = 3600
+# A 0 this soon after the hour may predate the reset: retry once this far past it
+RESET_GUARD_S = 20
 # X-RateLimit-Limit of the device API
 MAX_CALLS_PER_WINDOW = 30
 # A longer Retry-After is a mistake, and an endless wait would stop the logger
@@ -282,7 +285,7 @@ def record_outcome(state: dict, settings: dict, outcome: Outcome, now: float) ->
     if outcome.remaining is not None:
         updated.update(_follow_window(state, outcome.remaining, now))
     if budget_empty(outcome):
-        not_before = max(not_before, float(updated["window_start"]) + WINDOW_S)
+        not_before = max(not_before, budget_wait_end(now))
     updated["not_before"] = not_before
     return updated
 
@@ -292,14 +295,25 @@ def budget_empty(outcome: Outcome) -> bool:
     return outcome.kind != RATE_LIMITED and outcome.remaining is not None and outcome.remaining <= 0
 
 
+def window_end(start: float) -> float:
+    """The end of the server's window that holds `start`: the next full hour."""
+    return float((math.floor(start / WINDOW_S) + 1) * WINDOW_S)
+
+
+def budget_wait_end(reply_s: float) -> float:
+    """When a call may go after a reply at `reply_s` counted 0."""
+    hour_start = window_end(reply_s) - WINDOW_S
+    if reply_s < hour_start + RESET_GUARD_S:
+        return hour_start + RESET_GUARD_S
+    return hour_start + WINDOW_S
+
+
 def _follow_window(state: dict, remaining: int, now: float) -> dict:
-    """The server's window starts at its first call. A count above the last one
-    means a new window; its start is taken as this reply time, which is at or
-    after the server's start, so the end computed from it is never early."""
+    """The server's window is the clock hour. A reply in a later hour, or with a
+    count above the last one, is in a new window that starts at this reply."""
     last = state["window_remaining"]
     start = state["window_start"]
-    # A reply after the stored window's end is in a new window, whatever its count
-    if last is None or start is None or remaining > last or now >= start + WINDOW_S:
+    if last is None or start is None or remaining > last or now >= window_end(start):
         start = now
     return {"window_start": start, "window_remaining": remaining}
 
