@@ -23,6 +23,75 @@ def test_every_copied_bucket_but_load_control_has_a_window():
     assert set(cps.GAP_WINDOW_MINUTES) == set(cps.BUCKET_MAPPINGS) - {"load_control"}
 
 
+def test_air_quality_gaps_are_filled_in_quarter_hours():
+    assert cps.BUCKET_MAPPINGS["air_quality"] == "air_quality_staging"
+    assert cps.GAP_WINDOW_MINUTES["air_quality"] == 15
+
+
+def test_a_copy_streams_the_records_and_writes_them_in_batches():
+    client = MagicMock()
+    records = [_record("airvisual_pro", _at(0, i)) for i in range(5)]
+    for record in records:
+        record.values = {"location": "office"}
+        record.get_field.return_value = "pm25"
+        record.get_value.return_value = 1.0
+    client.query_api.return_value.query_stream.return_value = iter(records)
+    with patch.object(cps, "WRITE_BATCH_SIZE", 2):
+        copied = cps.copy_bucket_data(client, "air_quality", "air_quality_staging", START, END)
+    assert copied == 5
+    assert client.write_api.call_args.kwargs == {"write_options": cps.SYNCHRONOUS}
+    client.query_api.return_value.query.assert_not_called()
+    writes = client.write_api.return_value.write.call_args_list
+    assert [len(c.kwargs["record"]) for c in writes] == [2, 2, 1]
+    assert {c.kwargs["bucket"] for c in writes} == {"air_quality_staging"}
+
+
+def test_the_outdoor_loggers_poll_points_stay_in_production():
+    """A staging logger writes its own; production's would mix with them."""
+    assert 'r._measurement != "airvisual_poll"' in cps._build_range_query("air_quality", START, END)
+    assert "airvisual_poll" not in cps._build_range_query("checkwatt", START, END)
+
+    def windows(query):
+        names = ("airvisual_poll", "airvisual_pro") if '"air_quality"' in query else ()
+        return [MagicMock(records=[_record(name, START) for name in names])]
+
+    client = MagicMock()
+    client.query_api.return_value.query.side_effect = windows
+    with patch.object(cps, "copy_bucket_data", return_value=3) as copy:
+        cps.fill_bucket_gaps(client, "air_quality", "air_quality_staging", START, END)
+    assert [c.args[-1] for c in copy.call_args_list] == ["airvisual_pro"]
+
+
+def test_a_failed_bucket_fails_the_run_after_the_others_are_copied():
+    argv = ["copy_production_to_staging.py", "--days", "2", "--buckets", "weather", "checkwatt"]
+
+    def fill(client, source, *rest):
+        if source == "weather":
+            raise OSError("write refused")
+        return 4
+
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(cps, "_connect"),
+        patch.object(cps, "get_config"),
+        patch.object(cps, "_existing", return_value=["weather", "checkwatt"]),
+        patch.object(cps, "fill_bucket_gaps", side_effect=fill) as filled,
+    ):
+        assert cps.main() == 1
+    assert [c.args[1] for c in filled.call_args_list] == ["weather", "checkwatt"]
+
+
+def test_a_failed_write_closes_the_writer_and_raises():
+    client = MagicMock()
+    record = _record("airvisual_pro", START)
+    record.values = {}
+    client.query_api.return_value.query_stream.return_value = iter([record])
+    client.write_api.return_value.write.side_effect = OSError("write refused")
+    with pytest.raises(OSError):
+        cps.copy_bucket_data(client, "air_quality", "air_quality_staging", START, END)
+    client.write_api.return_value.close.assert_called_once()
+
+
 def test_a_missing_bucket_is_skipped_and_the_others_still_copy():
     client = MagicMock()
     missing = {"solar_prediction_staging"}

@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from influxdb_client import InfluxDBClient
+from influxdb_client.client.write_api import SYNCHRONOUS
 
 from src.common.config import get_config
 
@@ -41,6 +42,7 @@ BUCKET_MAPPINGS = {
     "load_control": "load_control_staging",
     "windpower": "windpower_staging",
     "solar_prediction": "solar_prediction_staging",
+    "air_quality": "air_quality_staging",
 }
 
 # Minutes per window; a window where staging has no point of a measurement
@@ -53,7 +55,16 @@ GAP_WINDOW_MINUTES = {
     "shelly_em3_emeters_raw": 15,
     "windpower": 60,
     "solar_prediction": 60,
+    "air_quality": 15,
 }
+
+# The Outdoor logger's poll diagnostics: production's would mix with a staging logger's
+NOT_COPIED = {"air_quality": ("airvisual_poll",)}
+
+
+def _not_copied(bucket):
+    """The measurements of `bucket` that stay in production."""
+    return NOT_COPIED[bucket] if bucket in NOT_COPIED else ()
 
 
 def parse_args():
@@ -118,6 +129,8 @@ def _build_range_query(source_bucket, start_time, end_time, measurement=None):
     """
     if measurement is not None:
         query += f'  |> filter(fn: (r) => r._measurement == "{measurement}")\n'
+    for skipped in _not_copied(source_bucket):
+        query += f'  |> filter(fn: (r) => r._measurement != "{skipped}")\n'
     return query
 
 
@@ -187,16 +200,14 @@ def copy_bucket_data(
         print(f"  Would copy: {total_records} records (DRY-RUN)")
         return total_records
 
-    # Get all data
-    result = query_api.query(query)
-
-    # Write to destination bucket in batches
-    write_api = client.write_api()
+    # Streamed and written batch by batch, so a long range never sits in the
+    # Pi's memory at once; a failed write raises instead of being only logged
+    write_api = client.write_api(write_options=SYNCHRONOUS)
     records_copied = 0
     batch = []
 
-    for table in result:
-        for record in table.records:
+    try:
+        for record in query_api.query_stream(query):
             batch.append(_convert_record_to_point(record))
             if len(batch) >= WRITE_BATCH_SIZE:
                 write_api.write(bucket=dest_bucket, record=batch)
@@ -204,11 +215,11 @@ def copy_bucket_data(
                 batch = []
                 print(f"  Copied: {records_copied} records...", end="\r")
 
-    if batch:
-        write_api.write(bucket=dest_bucket, record=batch)
-        records_copied += len(batch)
-
-    write_api.close()
+        if batch:
+            write_api.write(bucket=dest_bucket, record=batch)
+            records_copied += len(batch)
+    finally:
+        write_api.close()
     print(f"  Copied: {records_copied} records (DONE)     ")
     return records_copied
 
@@ -272,6 +283,7 @@ def fill_bucket_gaps(client, source_bucket, dest_bucket, start_time, end_time, d
     source = _occupied_windows(query_api, source_bucket, start_time, end_time, minutes)
     dest = _occupied_windows(query_api, dest_bucket, start_time, end_time, minutes)
     ranges = _gap_ranges(source, dest, minutes, start_time, end_time)
+    ranges = [r for r in ranges if r[0] not in _not_copied(source_bucket)]
     print(f"\n{source_bucket}: {len(ranges)} gaps in {len(source)} windows of {minutes} min")
     return sum(
         copy_bucket_data(client, source_bucket, dest_bucket, begin, end, dry_run, measurement)
@@ -292,6 +304,21 @@ def _existing(client, sources):
         else:
             present.append(source)
     return present
+
+
+def _copy_each(client, copy_range, sources, start_time, end_time, dry_run):
+    """(records copied, failed sources). A failed bucket is reported and the
+    copy goes on with the next one."""
+    total, failed = 0, []
+    for source in sources:
+        try:
+            total += copy_range(
+                client, source, BUCKET_MAPPINGS[source], start_time, end_time, dry_run
+            )
+        except Exception as error:
+            print(f"\nERROR: {source}: {type(error).__name__}: {error}", file=sys.stderr)
+            failed.append(source)
+    return total, failed
 
 
 def _connect(config):
@@ -342,9 +369,8 @@ def main():
 
     try:
         present = _existing(client, args.buckets)
-        total_records = sum(
-            copy_range(client, source, BUCKET_MAPPINGS[source], start_time, end_time, args.dry_run)
-            for source in present
+        total_records, failed = _copy_each(
+            client, copy_range, present, start_time, end_time, args.dry_run
         )
 
         print("\n" + "=" * 60)
@@ -359,8 +385,8 @@ def main():
             print("\nStaging buckets populated with production data!")
             print("You can now test program generation with real data.")
 
-        # A skipped bucket fails the run, after the others are copied
-        return int(len(present) != len(args.buckets))
+        # A skipped or failed bucket fails the run, after the others are copied
+        return int(len(present) != len(args.buckets) or bool(failed))
 
     except Exception as e:
         print(f"\nERROR: {e}", file=sys.stderr)
