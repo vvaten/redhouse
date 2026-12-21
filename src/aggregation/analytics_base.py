@@ -8,6 +8,7 @@ and calculating cost allocation, self-consumption, and other metrics.
 import datetime
 from typing import Optional
 
+from src.aggregation import air_quality_fields
 from src.aggregation.aggregation_base import AggregationPipeline
 from src.aggregation.metric_calculators import extract_field, safe_mean, safe_sum
 from src.aggregation.quarter_prices import (
@@ -61,12 +62,14 @@ class AnalyticsAggregatorBase(AggregationPipeline):
     INTERVAL_SECONDS: int  # Must be defined in subclasses
 
     def fetch_data(self, window_start: datetime.datetime, window_end: datetime.datetime) -> dict:
-        """Fetch data from all sources: emeters, spotprice, weather, temperatures, humidities."""
+        """Fetch data from all sources: emeters, spotprice, weather, temperatures,
+        humidities, air quality."""
         emeters_data = self._fetch_emeters_5min_data(window_start, window_end)
         spotprice = self._fetch_spotprice_data(window_start, window_end)
         weather = self._fetch_weather_data(window_start, window_end)
         temperatures = self._fetch_temperatures_data(window_start, window_end)
         humidities = self._fetch_humidities_data(window_start, window_end)
+        air_quality = self._fetch_air_quality_data(window_start, window_end)
 
         return {
             "emeters": emeters_data,
@@ -74,7 +77,18 @@ class AnalyticsAggregatorBase(AggregationPipeline):
             "weather": weather,
             "temperatures": temperatures,
             "humidities": humidities,
+            "air_quality": air_quality,
         }
+
+    def _fetch_air_quality_data(
+        self, start_time: datetime.datetime, end_time: datetime.datetime
+    ) -> Optional[dict]:
+        try:
+            bucket = self.config.influxdb_bucket_air_quality
+        except ValueError as error:
+            logger.error(f"No air quality fields: {error}")
+            return None
+        return air_quality_fields.fetch_window(self.influx, bucket, start_time, end_time)
 
     def _fetch_emeters_5min_data(
         self, start_time: datetime.datetime, end_time: datetime.datetime

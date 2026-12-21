@@ -6,6 +6,7 @@ Aggregates data from multiple sources:
 - spotprice: Electricity prices
 - weather: Weather forecast
 - temperatures: Indoor/outdoor temperatures
+- air_quality: AirVisual Outdoor and Pro
 
 Creates analytics_15min bucket with joined data for dashboards and analysis.
 Uses the AnalyticsAggregatorBase class for shared functionality.
@@ -14,6 +15,7 @@ Uses the AnalyticsAggregatorBase class for shared functionality.
 import datetime
 from typing import Optional
 
+from src.aggregation import air_quality_fields
 from src.aggregation.analytics_base import AnalyticsAggregatorBase
 from src.common.logger import setup_logger
 
@@ -48,6 +50,7 @@ class Analytics15MinAggregator(AnalyticsAggregatorBase):
 
         # Add weather, temperature, and humidity fields
         self._add_weather_and_temperature_fields(metrics, weather, temperatures, humidities)
+        air_quality_fields.add_fields(metrics, raw_data)
 
         logger.info(
             f"Aggregated 15-min window: {len(emeters_data)} emeters_5min points, "

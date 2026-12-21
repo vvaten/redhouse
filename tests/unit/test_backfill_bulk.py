@@ -8,6 +8,8 @@ import pytz
 
 from deployment.backfill_aggregation import iter_windows
 from deployment.backfill_bulk import (
+    WINDOW_SOURCES,
+    bulk_fetch_air_quality,
     bulk_fetch_emeters,
     bulk_fetch_humidities,
     bulk_fetch_spotprices,
@@ -45,7 +47,7 @@ def _energy(hour, minute):
 def _run(aggregator, minutes, spots):
     emeters = [_energy(10, 5 * i) for i in range(12)]
     _points, ok, skipped = process_day_windows(
-        aggregator, emeters, spots, {}, {}, {}, _at(10), _at(11), minutes, iter_windows, False
+        aggregator, emeters, spots, {}, _at(10), _at(11), minutes, iter_windows, False
     )
     return ok, skipped
 
@@ -112,8 +114,6 @@ def test_an_hourly_price_covers_its_hour():
         aggregator,
         emeters,
         spots,
-        {},
-        {},
         {},
         hour,
         hour + datetime.timedelta(hours=1),
@@ -200,7 +200,15 @@ def test_influxdb_takes_the_sensor_means_per_window_and_each_window_gets_its_own
     ) or {"net_cost": 0.0}
     emeters = [_energy(10, 5 * i) for i in range(6)]
     process_day_windows(
-        aggregator, emeters, [], {}, {}, humidities, _at(10), _at(10, 30), 15, iter_windows, False
+        aggregator,
+        emeters,
+        [],
+        {"humidities": humidities},
+        _at(10),
+        _at(10, 30),
+        15,
+        iter_windows,
+        False,
     )
     assert seen == {_at(10): {"hum_Hilla": 40.0}, _at(10, 15): {"hum_Hilla": 42.0}}
 
@@ -212,9 +220,7 @@ def test_a_window_with_points_missing_consumption_is_reported_as_partial(capsys)
     aggregator = Mock()
     aggregator.calculate_metrics.return_value = {"net_cost": 0.0}
 
-    process_day_windows(
-        aggregator, emeters, [], {}, {}, {}, _at(10), _at(11), 60, iter_windows, False
-    )
+    process_day_windows(aggregator, emeters, [], {}, _at(10), _at(11), 60, iter_windows, False)
 
     assert f"PARTIAL {_at(10).isoformat()} 7/12" in capsys.readouterr().out
 
@@ -230,3 +236,67 @@ def test_an_emeters_5min_row_has_every_field_even_when_the_day_lacks_one():
 
     assert point["emeter_avg"] == 1000.0
     assert point["consumption_avg"] is None and point["solar_yield_avg"] is None
+
+
+def test_air_quality_reaches_each_window_of_the_day():
+    def row(time, measurement, field, result, value):
+        r = Mock(values={"_time": time, "_measurement": measurement, "result": result})
+        r.get_field.return_value = field
+        r.get_value.return_value = value
+        return r
+
+    client = Mock()
+    client.query_with_retry.return_value = [
+        Mock(
+            records=[
+                row(_at(10), "airvisual_outdoor", "pm25", "mean", 8.0),
+                row(_at(10), "airvisual_outdoor", "pm25", "max", 30.0),
+                row(_at(10, 15), "airvisual_pro", "co2", "mean", 550.0),
+            ]
+        )
+    ]
+    config = Mock(influxdb_bucket_air_quality="air_quality")
+
+    air = bulk_fetch_air_quality(client, config, _at(10), _at(11), 15)
+
+    query = client.query_with_retry.call_args.args[0]
+    assert 'aggregateWindow(every: 15m, timeSrc: "_start"' in query
+    assert air == {
+        _at(10): {"aq_outdoor_pm25": 8.0, "aq_outdoor_pm25_max": 30.0},
+        _at(10, 15): {"aq_office_co2": 550.0},
+    }
+
+    seen = {}
+    aggregator = Mock()
+    aggregator.calculate_metrics.side_effect = lambda raw, s, e: seen.update(
+        {s: raw["air_quality"]}
+    ) or {"net_cost": 0.0}
+    emeters = [_energy(10, 5 * i) for i in range(9)]
+    process_day_windows(
+        aggregator,
+        emeters,
+        [],
+        {"air_quality": air},
+        _at(10),
+        _at(10, 45),
+        15,
+        iter_windows,
+        False,
+    )
+    assert seen == {
+        _at(10): {"aq_outdoor_pm25": 8.0, "aq_outdoor_pm25_max": 30.0},
+        _at(10, 15): {"aq_office_co2": 550.0},
+        _at(10, 30): None,
+    }
+
+
+def test_the_day_fetch_reads_every_window_source():
+    assert set(WINDOW_SOURCES) == {"weather", "temperatures", "humidities", "air_quality"}
+
+
+def test_a_failed_air_quality_read_leaves_the_day_without_it(capsys):
+    client = Mock()
+    client.query_with_retry.side_effect = TimeoutError("read timed out")
+    config = Mock(influxdb_bucket_air_quality="air_quality")
+    assert bulk_fetch_air_quality(client, config, _at(10), _at(11), 15) == {}
+    assert "WARNING no air quality" in capsys.readouterr().out

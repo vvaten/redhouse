@@ -1,7 +1,7 @@
 """Unit tests for analytics base class."""
 
 import datetime
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, PropertyMock
 
 import pytest
 import pytz
@@ -295,6 +295,7 @@ class TestAnalyticsAggregatorBase:
         aggregator._fetch_weather_data = MagicMock(return_value={"test": "weather"})
         aggregator._fetch_temperatures_data = MagicMock(return_value={"test": "temperatures"})
         aggregator._fetch_humidities_data = MagicMock(return_value={"test": "humidities"})
+        aggregator._fetch_air_quality_data = MagicMock(return_value={"aq_office_co2": 550.0})
 
         raw_data = aggregator.fetch_data(window_start, window_end)
 
@@ -303,12 +304,37 @@ class TestAnalyticsAggregatorBase:
         assert raw_data["weather"] == {"test": "weather"}
         assert raw_data["temperatures"] == {"test": "temperatures"}
         assert raw_data["humidities"] == {"test": "humidities"}
+        assert raw_data["air_quality"] == {"aq_office_co2": 550.0}
 
         aggregator._fetch_emeters_5min_data.assert_called_once_with(window_start, window_end)
         aggregator._fetch_spotprice_data.assert_called_once_with(window_start, window_end)
         aggregator._fetch_weather_data.assert_called_once_with(window_start, window_end)
         aggregator._fetch_temperatures_data.assert_called_once_with(window_start, window_end)
         aggregator._fetch_humidities_data.assert_called_once_with(window_start, window_end)
+        aggregator._fetch_air_quality_data.assert_called_once_with(window_start, window_end)
+
+    def test_fetch_air_quality_data_reads_the_configured_bucket(self, aggregator, time_window):
+        window_start, window_end = time_window
+        aggregator.config.influxdb_bucket_air_quality = "air_quality_staging"
+        record = Mock(values={"_measurement": "airvisual_pro", "result": "mean"})
+        record.get_field.return_value = "co2"
+        record.get_value.return_value = 550.0
+        aggregator.influx.query_with_retry.return_value = [Mock(records=[record])]
+
+        assert aggregator._fetch_air_quality_data(window_start, window_end) == {
+            "aq_office_co2": 550.0
+        }
+        query = aggregator.influx.query_with_retry.call_args.args[0]
+        assert 'from(bucket: "air_quality_staging")' in query
+
+    def test_a_missing_air_quality_bucket_leaves_the_fields_out(self, aggregator, time_window):
+        window_start, window_end = time_window
+        type(aggregator.config).influxdb_bucket_air_quality = PropertyMock(
+            side_effect=ValueError("INFLUXDB_BUCKET_AIR_QUALITY is not set")
+        )
+
+        assert aggregator._fetch_air_quality_data(window_start, window_end) is None
+        aggregator.influx.query_with_retry.assert_not_called()
 
     def test_validate_data_with_emeters(self, aggregator):
         """Test validation with emeters data."""
