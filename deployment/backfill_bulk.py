@@ -10,6 +10,7 @@ import datetime
 
 from influxdb_client import Point
 
+from src.aggregation import air_quality_fields
 from src.aggregation.analytics_base import WEATHER_FIELDS, WEATHER_FILTER, emeters_point
 from src.aggregation.quarter_prices import (
     PRICE_LOOKBACK,
@@ -102,6 +103,20 @@ from(bucket: "{bucket}")
     return _window_means(client, query, interval_minutes)
 
 
+def bulk_fetch_air_quality(client: InfluxClient, config, start, end, interval_minutes: int) -> dict:
+    """The air quality means and maximums per window of a range. Optional, as in the
+    live tiers: a failed read leaves the fields out and the energy windows stand."""
+    try:
+        bucket = config.influxdb_bucket_air_quality
+        query = air_quality_fields.range_query(bucket, start, end, interval_minutes)
+        tables = client.query_with_retry(query)
+        rows = [air_quality_fields.record_row(r) for table in tables for r in table.records]
+    except Exception as error:
+        print(f"  WARNING no air quality {start.isoformat()}: {type(error).__name__}: {error}")
+        return {}
+    return air_quality_fields.range_metrics(rows)
+
+
 def slice_emeters(all_emeters: list, window_start, window_end) -> list:
     """Slice pre-fetched emeters data into a single window."""
     return [p for p in all_emeters if window_start <= p["time"] < window_end]
@@ -109,6 +124,15 @@ def slice_emeters(all_emeters: list, window_start, window_end) -> list:
 
 def _of_window(means: dict, window_start):
     return means[window_start] if window_start in means else None
+
+
+# raw data key -> the bulk read of its per-window values
+WINDOW_SOURCES = {
+    "weather": bulk_fetch_weather,
+    "temperatures": bulk_fetch_temperatures,
+    "humidities": bulk_fetch_humidities,
+    "air_quality": bulk_fetch_air_quality,
+}
 
 
 def fetch_and_process_day(
@@ -127,17 +151,16 @@ def fetch_and_process_day(
     """
     emeters = bulk_fetch_emeters(client, config, day_start, day_end)
     spotprices = bulk_fetch_spotprices(client, config, day_start, day_end)
-    weather = bulk_fetch_weather(client, config, day_start, day_end, interval_minutes)
-    temps = bulk_fetch_temperatures(client, config, day_start, day_end, interval_minutes)
-    humidities = bulk_fetch_humidities(client, config, day_start, day_end, interval_minutes)
+    means = {
+        name: fetch(client, config, day_start, day_end, interval_minutes)
+        for name, fetch in WINDOW_SOURCES.items()
+    }
 
     return process_day_windows(
         aggregator,
         emeters,
         spotprices,
-        weather,
-        temps,
-        humidities,
+        means,
         day_start,
         day_end,
         interval_minutes,
@@ -150,16 +173,15 @@ def process_day_windows(
     aggregator,
     emeters: list,
     spotprices: list,
-    weather: dict,
-    temps: dict,
-    humidities: dict,
+    means: dict,
     day_start,
     day_end,
     interval_minutes: int,
     iter_windows_fn,
     write_to_influx: bool,
 ) -> tuple:
-    """Process all windows within a day from pre-fetched data.
+    """Process all windows within a day from pre-fetched data. `means` holds
+    {raw data key: {window start: fields}} of the WINDOW_SOURCES.
 
     Returns (points_list, ok_count, skip_count).
     """
@@ -178,10 +200,8 @@ def process_day_windows(
         raw_data = {
             "emeters": emeters_slice,
             "spotprice": bill_periods(spotprices, window_start, window_end),
-            "weather": _of_window(weather, window_start),
-            "temperatures": _of_window(temps, window_start),
-            "humidities": _of_window(humidities, window_start),
         }
+        raw_data.update({name: _of_window(m, window_start) for name, m in means.items()})
 
         metrics = aggregator.calculate_metrics(raw_data, window_start, window_end)
         if not metrics:

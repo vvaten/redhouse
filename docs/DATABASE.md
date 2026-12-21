@@ -69,8 +69,8 @@ Tier 2 - 5-Minute Aggregation
     emeters_5min             <- Aggregated from checkwatt_full_data + shelly_em3_emeters_raw
 
 Tier 3 - Analytics (aggregated from emeters_5min + reference data)
-    analytics_15min          <- 15-min windows: energy + costs + weather + temperatures
-    analytics_1hour          <- 1-hour windows: energy + costs + peak power + weather + temps
+    analytics_15min          <- 15-min windows: energy + costs + weather + temperatures + air quality
+    analytics_1hour          <- 1-hour windows: energy + costs + peak power + weather + temps + air quality
 
 Reference Data (independent write cadence)
     temperatures             <- DS18B20 1-wire and Shelly HT sensors (~1 min)
@@ -468,7 +468,7 @@ Derived computed fields:
 Written by `Analytics15MinAggregator` in
 [src/aggregation/analytics_15min.py](../src/aggregation/analytics_15min.py).
 Reads from: `emeters_5min` (3 x 5-min windows), `spotprice`, `weather`,
-`temperatures`. New in the refactored system.
+`temperatures`, `air_quality`. New in the refactored system.
 
 **Measurement: `analytics`**
 
@@ -546,6 +546,25 @@ Temperature fields: all active sensor readings from the `temperatures` bucket
 (mean over the window), using the room name fields listed in the `temperatures`
 section.
 
+Air quality fields, from the `air_quality` bucket (mean over the window, `_max`
+the window maximum). `aq_outdoor_*` is the AirVisual Outdoor without its indoor
+spell, from 2025-11-27; `aq_office_*` is the AirVisual Pro, from 2023-09-05. A
+window without readings has no such field. History filled by
+`deployment/backfill_air_quality_analytics.py`.
+
+| Field | Type | Unit | Description |
+|---|---|---|---|
+| `aq_outdoor_pm25`, `aq_outdoor_pm25_max` | float | ug/m3 | Outdoor PM2.5 |
+| `aq_outdoor_pm10`, `aq_outdoor_pm1` | float | ug/m3 | Outdoor PM10 and PM1 |
+| `aq_outdoor_temp` | float | degC | Temperature at the Outdoor unit |
+| `aq_outdoor_humidity` | float | % | Humidity at the Outdoor unit |
+| `aq_outdoor_pressure` | float | Pa | Air pressure |
+| `aq_office_pm25`, `aq_office_pm25_max` | float | ug/m3 | Office PM2.5 |
+| `aq_office_pm10`, `aq_office_pm1` | float | ug/m3 | Office PM10 and PM1 |
+| `aq_office_co2`, `aq_office_co2_max` | float | ppm | Office CO2 |
+| `aq_office_temp` | float | degC | Office temperature (Pro) |
+| `aq_office_humidity` | float | % | Office humidity (Pro) |
+
 ---
 
 ### Bucket: `analytics_1hour`
@@ -557,12 +576,12 @@ Hourly analytics combining energy, cost, weather, and temperature data.
 Written by `Analytics1HourAggregator` in
 [src/aggregation/analytics_1hour.py](../src/aggregation/analytics_1hour.py).
 Reads from: `emeters_5min` (12 x 5-min windows), `spotprice`, `weather`,
-`temperatures`. New in the refactored system.
+`temperatures`, `air_quality`. New in the refactored system.
 
 **Measurement: `analytics`**
 
 Contains all the same fields as `analytics_15min` (energy averages, sums,
-price, cost allocation, self-consumption, weather, temperatures), plus the
+price, cost allocation, self-consumption, weather, temperatures, air quality), plus the
 following peak power fields:
 
 | Field | Type | Unit | Description |

@@ -366,6 +366,7 @@ class TestAnalytics15MinAggregator:
             "weather": sample_weather,
             "temperatures": sample_temperatures,
             "humidities": sample_humidities,
+            "air_quality": {"aq_outdoor_pm25_max": 40.0, "aq_office_co2": 550.0},
         }
 
         metrics = aggregator.calculate_metrics(raw_data, window_start, window_end)
@@ -390,6 +391,10 @@ class TestAnalytics15MinAggregator:
         # Humidity
         assert metrics["hum_Hilla"] == 45.0
         assert metrics["hum_Niila"] == 42.0
+
+        # Air quality
+        assert metrics["aq_outdoor_pm25_max"] == 40.0
+        assert metrics["aq_office_co2"] == 550.0
 
     def test_calculate_metrics_emeters_only(
         self, aggregator, sample_emeters_5min_data, time_window
@@ -416,8 +421,9 @@ class TestAnalytics15MinAggregator:
         assert "price_total" not in metrics
         assert "solar_direct_value" not in metrics
 
-        # No weather/temperature/humidity data
+        # No weather/temperature/humidity/air quality data
         assert "air_temperature" not in metrics
+        assert not [name for name in metrics if name.startswith("aq_")]
         assert "PaaMH" not in metrics
 
     def test_full_aggregation_pipeline(

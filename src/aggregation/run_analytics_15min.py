@@ -12,6 +12,7 @@ import logging
 
 import pytz
 
+from src.aggregation import air_quality_fields
 from src.aggregation.analytics_15min import Analytics15MinAggregator
 from src.aggregation.gap_detector import find_gaps
 from src.common.config import get_config
@@ -87,6 +88,10 @@ def run_aggregation(window_end: datetime.datetime, dry_run: bool = False) -> boo
         write_to_influx = not dry_run
         metrics = aggregator.aggregate_window(
             window_start, window_end, write_to_influx=write_to_influx
+        )
+        bucket = config.influxdb_bucket_analytics_15min
+        air_quality_fields.refresh_recent(
+            client, config, bucket, window_end, INTERVAL_MINUTES, write_to_influx
         )
 
         if metrics is None:
