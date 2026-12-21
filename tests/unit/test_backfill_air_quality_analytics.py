@@ -124,4 +124,10 @@ def test_both_tiers_by_default_from_the_first_pro_row():
 
 def test_times_without_a_zone_are_utc():
     assert tool.parse_time("2025-11-27") == datetime.datetime(2025, 11, 27, tzinfo=UTC)
+    assert tool.parse_time("2026-12-21T12:00:00Z") == datetime.datetime(
+        2026, 12, 21, 12, tzinfo=UTC
+    )
+    assert tool.parse_time("2026-12-21T14:00:00+02:00") == datetime.datetime(
+        2026, 12, 21, 12, tzinfo=UTC
+    )
     assert tool.floor_to(_at(10, 59), 60) == _at(10)

@@ -72,7 +72,9 @@ def floor_to(moment: datetime.datetime, minutes: int) -> datetime.datetime:
 
 
 def parse_time(text: str) -> datetime.datetime:
-    """A date or an ISO time; a naive value is UTC."""
+    """A date or an ISO time; a naive value is UTC. Python 3.9 on the Pi reads no "Z"."""
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
     moment = datetime.datetime.fromisoformat(text)
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
