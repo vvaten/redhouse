@@ -2,8 +2,9 @@
 
 A reading triggers when its combined PM2.5 is more than `excess_ug` above
 the median of the previous 180 minutes, the reading is fresh, and it is
-not a fog rise. The caller owns the buffer and the hold state; this module
-reads nothing and switches nothing.
+not a fog rise. Below `instant_excess_ug` the minute before must also be
+over the limit, so a one-minute puff does not trigger. The caller owns the
+buffer and the hold state; this module reads nothing and switches nothing.
 """
 
 import datetime
@@ -19,6 +20,7 @@ REASON_THIN = "thin_baseline"
 REASON_STALE = "stale"
 REASON_FOG = "fog_skip"
 REASON_EMPTY = "no_readings"
+REASON_UNCONFIRMED = "unconfirmed"
 
 
 @dataclass(frozen=True)
@@ -32,9 +34,13 @@ class Reading:
 
 @dataclass(frozen=True)
 class SmokeSettings:
-    """The starting values of design 12; the replay tunes them."""
+    """Tuned from the dry run and the intake replay of 2026-11-22 to 2026-12-21."""
 
-    excess_ug: float = 20.0
+    excess_ug: float = 25.0
+    # 1: the first minute over the limit triggers. 2: the minute before must be over too.
+    confirm_minutes: int = 2
+    # An excess at or above this triggers at the first minute. None: always confirm.
+    instant_excess_ug: Optional[float] = 40.0
     baseline_minutes: int = 180
     min_baseline_readings: int = 90
     fresh_minutes: int = 10
@@ -55,6 +61,17 @@ class SmokeSettings:
             raise ValueError("fog_lookback_minutes must be at least 1")
         if self.fog_rise_ug is not None and self.fog_rise_ug <= 0:
             raise ValueError(f"fog_rise_ug must be positive, got {self.fog_rise_ug}")
+        self._check_confirmation()
+
+    def _check_confirmation(self) -> None:
+        if self.confirm_minutes not in (1, 2):
+            raise ValueError(f"confirm_minutes must be 1 or 2, got {self.confirm_minutes}")
+        instant = self.instant_excess_ug
+        if self.confirm_minutes == 2 and instant is not None and instant <= self.excess_ug:
+            raise ValueError(
+                f"instant_excess_ug ({instant}) must be above excess_ug ({self.excess_ug}), "
+                "or every minute over the limit triggers at once"
+            )
 
     @property
     def fog_rise_limit_ug(self) -> float:
@@ -125,6 +142,18 @@ def _fog_state(readings: list, index: int, excess: float, settings: SmokeSetting
     return False, True
 
 
+def _confirmed(readings: list, index: int, excess: float, settings: SmokeSettings) -> bool:
+    """True when the reading needs no second minute, or the minute before is over the limit."""
+    if settings.confirm_minutes == 1:
+        return True
+    if settings.instant_excess_ug is not None and excess >= settings.instant_excess_ug:
+        return True
+    if index == 0 or readings[index - 1].ts != readings[index].ts - MINUTE:
+        return False
+    base, _ = baseline_at(readings, index - 1, settings)
+    return base is not None and readings[index - 1].pm25 - base > settings.excess_ug
+
+
 def evaluate_reading(
     readings: list, index: int, now: datetime.datetime, settings: SmokeSettings
 ) -> Decision:
@@ -151,6 +180,8 @@ def evaluate_reading(
     fog_skip, fog_unknown = _fog_state(readings, index, excess, settings)
     if fog_skip:
         return Decision(trigger=False, reason=REASON_FOG, fog_skip=True, **common)
+    if not _confirmed(readings, index, excess, settings):
+        return Decision(trigger=False, reason=REASON_UNCONFIRMED, fog_unknown=fog_unknown, **common)
     return Decision(trigger=True, reason=REASON_TRIGGER, fog_unknown=fog_unknown, **common)
 
 

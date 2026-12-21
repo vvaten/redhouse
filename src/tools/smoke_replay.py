@@ -9,6 +9,7 @@ after N minutes avoids, so the owner can tune the threshold and the fog rule
 
 import argparse
 import csv
+import dataclasses
 import datetime
 import statistics
 import sys
@@ -22,25 +23,31 @@ from src.control.smoke_detector import (
     REASON_FOG,
     REASON_THIN,
     REASON_TRIGGER,
+    REASON_UNCONFIRMED,
     Reading,
     SmokeSettings,
     evaluate_reading,
 )
 from src.data_collection.airvisual_config import location_at, validate_air_quality_section
 from src.tools.import_airvisual_export import ExportError, parse_export
+from src.tools.smoke_replay_report import (
+    AVOIDED_DELAYS_MIN,
+    BIG_PEAK_UG,
+    format_report,
+    format_sweep,
+)
 
 MINUTE = datetime.timedelta(minutes=1)
 # Candidate minutes more than this apart belong to different events
 EVENT_SPLIT = datetime.timedelta(minutes=30)
 # A plume's excess is counted until this long after its last high minute
 EVENT_TAIL = datetime.timedelta(minutes=10)
-BIG_PEAK_UG = 100.0
 INDOOR_LOCATION = "indoor"
-AVOIDED_DELAYS_MIN = (1, 2, 3, 4)
 HUMIDITY_BINS = ((0.0, 80.0), (80.0, 90.0), (90.0, 95.0), (95.0, float("inf")))
-SWEEP_EXCESS_UG = (10.0, 15.0, 20.0, 30.0, 50.0)
+SWEEP_EXCESS_UG = (10.0, 15.0, 20.0, 25.0, 30.0, 50.0)
 SWEEP_FOG_HUMIDITY = (90.0, 95.0, 98.0, 101.0)  # 101: the fog rule off
-LISTED_PEAKS = 30
+# Every minute over the excess limit
+CANDIDATE_REASONS = (REASON_TRIGGER, REASON_FOG, REASON_UNCONFIRMED)
 
 
 @dataclass(frozen=True)
@@ -89,7 +96,7 @@ def run_detector(minutes: list, settings: SmokeSettings) -> list:
 
 
 def group_events(minutes: list, decisions: list) -> list:
-    """Events: candidate minutes (trigger or fog skip) split by gaps over EVENT_SPLIT.
+    """Events: candidate minutes (over the limit) split by gaps over EVENT_SPLIT.
 
     An event is a dict with its candidate minute indexes, the trigger
     indexes among them and the peak PM2.5 from the first to the last one.
@@ -97,7 +104,7 @@ def group_events(minutes: list, decisions: list) -> list:
     events: list = []
     last_ts = None
     for index, decision in enumerate(decisions):
-        if decision.reason not in (REASON_TRIGGER, REASON_FOG):
+        if decision.reason not in CANDIDATE_REASONS:
             continue
         if last_ts is None or decision.ts - last_ts > EVENT_SPLIT:
             events.append({"candidates": [], "triggers": []})
@@ -124,8 +131,9 @@ def percentile(values: list, fraction: float) -> Optional[float]:
 
 
 def avoided_shares(minutes: list, decisions: list, event: dict) -> Optional[dict]:
-    """Per delay N, the share of the plume's excess that a stop N min after the
-    first trigger minute avoids. None when the event never triggers."""
+    """Per delay N, the share of the plume's excess, from the event's first high
+    minute, that a stop N min after the first trigger minute avoids. None when
+    the event never triggers. High minutes before the trigger count as missed."""
     if not event["triggers"]:
         return None
     first = event["triggers"][0]
@@ -133,7 +141,7 @@ def avoided_shares(minutes: list, decisions: list, event: dict) -> Optional[dict
     start_ts = minutes[first].reading.ts
     end_ts = minutes[event["candidates"][-1]].reading.ts + EVENT_TAIL
     excess_by_offset = {}
-    for minute in minutes[first:]:
+    for minute in minutes[event["candidates"][0] :]:
         if minute.reading.ts > end_ts:
             break
         offset = int((minute.reading.ts - start_ts) / MINUTE)
@@ -156,9 +164,9 @@ def local_period(ts: datetime.datetime, day_start: datetime.time, day_end: datet
 
 
 def persists(minutes: list, event: dict) -> bool:
-    """True when the minute after the event's first trigger also triggers."""
-    next_ts = minutes[event["triggers"][0]].reading.ts + MINUTE
-    return any(minutes[i].reading.ts == next_ts for i in event["triggers"])
+    """True when the event has two minutes over the limit in a row."""
+    times = [minutes[i].reading.ts for i in event["candidates"]]
+    return any(later - earlier == MINUTE for earlier, later in zip(times, times[1:]))
 
 
 def summarize_events(minutes: list, decisions: list, events: list, day_window: tuple) -> dict:
@@ -253,15 +261,18 @@ def humidity_bins(decisions: list, events: list) -> tuple:
     return bins, no_humidity
 
 
+def fog_events(decisions: list, events: list) -> tuple:
+    """(events with a fog-skipped minute and no trigger, those with a trigger too)."""
+    fogged = [e for e in events if any(decisions[i].reason == REASON_FOG for i in e["candidates"])]
+    return [e for e in fogged if not e["triggers"]], [e for e in fogged if e["triggers"]]
+
+
 def summarize_fog(minutes: list, decisions: list, events: list, settings: SmokeSettings) -> dict:
     """How the fog rule acted: skipped minutes, events and the humidity of the rest."""
-    skipped_events = [e for e in events if not e["triggers"]]
-    partly = [e for e in events if e["triggers"] and len(e["triggers"]) < len(e["candidates"])]
+    skipped_events, partly = fog_events(decisions, events)
     bins, no_humidity = humidity_bins(decisions, events)
     candidate_humidity = [
-        d.humidity
-        for d in decisions
-        if d.reason in (REASON_TRIGGER, REASON_FOG) and d.humidity is not None
+        d.humidity for d in decisions if d.reason in CANDIDATE_REASONS and d.humidity is not None
     ]
     return {
         "fog_humidity_minutes": sum(
@@ -317,18 +328,24 @@ def analyze(minutes: list, settings: SmokeSettings, day_window: tuple) -> dict:
     return result
 
 
-def sweep(minutes: list, day_window: tuple, fog_rise_ug: Optional[float] = None) -> list:
-    """Events and would-holds for a grid of thresholds and fog humidity limits."""
+def sweep(minutes: list, day_window: tuple, base: SmokeSettings) -> list:
+    """Events and would-holds for a grid of thresholds and fog humidity limits;
+    the other settings come from `base`. Where the excess limit reaches the
+    instant limit, the row confirms every trigger (instant None)."""
     rows = []
     for excess in SWEEP_EXCESS_UG:
+        instant = base.instant_excess_ug
+        if instant is not None and instant <= excess:
+            instant = None
         for fog_humidity in SWEEP_FOG_HUMIDITY:
-            settings = SmokeSettings(
-                excess_ug=excess, fog_humidity=fog_humidity, fog_rise_ug=fog_rise_ug
+            settings = dataclasses.replace(
+                base, excess_ug=excess, fog_humidity=fog_humidity, instant_excess_ug=instant
             )
             result = analyze(minutes, settings, day_window)
             rows.append(
                 {
                     "excess_ug": excess,
+                    "instant_ug": instant,
                     "fog_humidity": fog_humidity,
                     "would_hold_events": result["would_hold_events"],
                     "big_events": result["would_hold_big_events"],
@@ -337,98 +354,6 @@ def sweep(minutes: list, day_window: tuple, fog_rise_ug: Optional[float] = None)
                 }
             )
     return rows
-
-
-def _percent(value: Optional[float]) -> str:
-    return "-" if value is None else f"{value:.0%}"
-
-
-def _number(value: Optional[float]) -> str:
-    return "-" if value is None else f"{value:.1f}"
-
-
-def _peaks(values: list) -> str:
-    return ", ".join(f"{p:.0f}" for p in values[:LISTED_PEAKS])
-
-
-def format_report(result: dict, span: str, settings: SmokeSettings, skipped: tuple) -> list:
-    """The report, one line each; `skipped` is (rows without PM2.5, indoor rows)."""
-    sensors, fog = result["sensors"], result["fog"]
-    lines = [
-        f"smoke detector replay: {span}",
-        f"settings: excess {settings.excess_ug:g} ug/m3 over the median of the previous "
-        f"{settings.baseline_minutes} min (at least {settings.min_baseline_readings} readings), "
-        f"fog at humidity >= {settings.fog_humidity:g} with a rise under "
-        f"{settings.fog_rise_limit_ug:g} ug/m3 in {settings.fog_lookback_minutes} min",
-        f"minutes replayed: {result['minutes']} (rows without PM2.5: {skipped[0]}, "
-        f"indoor rows excluded: {skipped[1]}); thin baseline minutes: "
-        f"{result['thin_baseline_minutes']}",
-        "",
-        "would-hold events (the detector acts on the first high minute)",
-        f"  candidate events (over the excess limit): {result['candidate_events']}",
-        f"  would-hold events: {result['would_hold_events']}, with a peak of "
-        f"{BIG_PEAK_UG:g} or more: {result['would_hold_big_events']}",
-        f"  trigger minutes: {result['trigger_minutes']}",
-        "  by site: "
-        + ", ".join(f"{k} {v}" for k, v in sorted(result["would_hold_by_location"].items())),
-        "  by local time: "
-        + ", ".join(f"{k} {v}" for k, v in result["would_hold_by_period"].items()),
-        f"  fail the 2-minute persistence rule (no trigger at the next minute): "
-        f"{result['would_hold_without_persistence']}",
-        f"  their peaks: {_peaks(result['one_minute_peaks'])}",
-        "",
-        "share of excess PM2.5 avoided by a stop N min after the first trigger minute",
-        "  delay: median all events / median peak>=100 / worst tenth peak>=100",
-    ]
-    for delay in AVOIDED_DELAYS_MIN:
-        lines.append(
-            f"  +{delay} min: {_percent(result['avoided_median'][delay])} / "
-            f"{_percent(result['avoided_median_big'][delay])} / "
-            f"{_percent(result['avoided_worst_tenth_big'][delay])}"
-        )
-    lines += [
-        "",
-        "sensor disagreement (the unit's two PM sensors, A and B)",
-        f"  minutes with both: {sensors['minutes_with_both']}; |A-B| median "
-        f"{_number(sensors['abs_diff_median'])}, p95 {_number(sensors['abs_diff_p95'])}, "
-        f"p99 {_number(sensors['abs_diff_p99'])} ug/m3",
-        f"  at the first trigger minute of each would-hold event: both sensors over the "
-        f"limit {sensors['events_both_over']}, only one {sensors['events_one_over']}, "
-        f"neither {sensors['events_neither_over']}, no sensor data {sensors['events_unknown']}",
-        f"  peaks of the one-sensor events: {_peaks(sorted(sensors['one_over_peaks'], reverse=True))}",
-        "",
-        "fog rule",
-        f"  minutes at or above the fog humidity: {fog['fog_humidity_minutes']}; highest "
-        f"humidity of a candidate minute: {_number(fog['max_candidate_humidity'])}",
-        f"  minutes skipped: {fog['fog_skipped_minutes']}; events never triggered because of "
-        f"it: {fog['fully_skipped_events']}; events with some minutes skipped: "
-        f"{fog['partly_skipped_events']}",
-        f"  peaks of the fully skipped events: {_peaks(fog['fully_skipped_peaks'])}",
-        f"  minutes where the fog check had no reference 3 min back (not skipped): "
-        f"{fog['fog_check_without_reference_minutes']}",
-        "  would-hold events by humidity at the first trigger: "
-        + ", ".join(
-            f"{k} {v}" for k, v in fog["triggered_events_by_humidity_at_first_trigger"].items()
-        )
-        + f", no humidity {fog['triggered_events_without_humidity']}",
-    ]
-    return lines
-
-
-def format_sweep(rows: list) -> list:
-    """The sweep table, one line each."""
-    lines = [
-        "",
-        "sweep (fog humidity 101 = rule off)",
-        "  excess  fog_rh  would_hold  peak>=100  fully_fog_skipped  no_persistence",
-    ]
-    for row in rows:
-        lines.append(
-            f"  {row['excess_ug']:6g}  {row['fog_humidity']:6g}  {row['would_hold_events']:10d}"
-            f"  {row['big_events']:9d}  {row['fully_skipped_events']:17d}"
-            f"  {row['without_persistence']:14d}"
-        )
-    return lines
 
 
 def write_events_csv(path: Path, rows: list) -> None:
@@ -447,6 +372,15 @@ def parse_arguments(argv: Optional[list]) -> argparse.Namespace:
     parser.add_argument("--excess-ug", type=float, default=SmokeSettings.excess_ug)
     parser.add_argument("--fog-humidity", type=float, default=SmokeSettings.fog_humidity)
     parser.add_argument("--fog-rise-ug", type=float, default=None)
+    parser.add_argument(
+        "--confirm-minutes", type=int, default=SmokeSettings.confirm_minutes, choices=(1, 2)
+    )
+    parser.add_argument(
+        "--instant-excess-ug",
+        type=float,
+        default=SmokeSettings.instant_excess_ug,
+        help="An excess this high triggers at once; 0 means never",
+    )
     parser.add_argument("--sweep", action="store_true", help="Also run a grid of thresholds")
     parser.add_argument("--report", type=Path, help="Write the report here as well")
     parser.add_argument("--events-csv", type=Path, help="Write one row per event here")
@@ -463,13 +397,17 @@ def run(args: argparse.Namespace) -> int:
     if not minutes:
         raise ExportError("no usable rows in the export")
     settings = SmokeSettings(
-        excess_ug=args.excess_ug, fog_humidity=args.fog_humidity, fog_rise_ug=args.fog_rise_ug
+        excess_ug=args.excess_ug,
+        fog_humidity=args.fog_humidity,
+        fog_rise_ug=args.fog_rise_ug,
+        confirm_minutes=args.confirm_minutes,
+        instant_excess_ug=args.instant_excess_ug or None,
     )
     span = f"{minutes[0].reading.ts.isoformat()} to {minutes[-1].reading.ts.isoformat()}"
     result = analyze(minutes, settings, day_window)
     lines = format_report(result, span, settings, (no_pm25, indoor))
     if args.sweep:
-        lines += format_sweep(sweep(minutes, day_window, args.fog_rise_ug))
+        lines += format_sweep(sweep(minutes, day_window, settings))
     print("\n".join(lines))
     if args.report:
         args.report.write_text("\n".join(lines) + "\n", encoding="utf-8")

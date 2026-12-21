@@ -173,6 +173,23 @@ class TestHoldInTheLogger:
         assert started[0]["excess"] > 20
         assert harness.hold_saves[-1]["active"] is True
 
+    @pytest.mark.parametrize(
+        ("pm25", "minutes", "starts"),
+        [(40.0, 1, False), (50.0, 1, True), (40.0, 2, True)],
+        ids=["small-one-minute-puff", "big-one-minute-puff", "small-two-minute-plume"],
+    )
+    def test_a_small_rise_needs_a_second_minute(self, pm25, minutes, starts):
+        until_s = PLUME_FROM_S + 60 * minutes
+        harness = SmokeHarness(
+            pm25_at=lambda minute_s: pm25 if PLUME_FROM_S <= minute_s < until_s else QUIET
+        )
+        harness.run(6)
+        assert harness.stage.state.active is starts
+        started = [f for _, f in harness.decisions() if f["would_off"] == 1.0]
+        assert len(started) == int(starts)
+        if starts:
+            assert started[0]["excess"] == pm25 - QUIET
+
     def test_a_plume_outside_the_day_window_starts_no_hold(self):
         # The polls come from 11:23 Helsinki time; here the day starts at 16:00. The smoke
         # persists, so the 50-minute night poll still sees it fresh

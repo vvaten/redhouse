@@ -1,5 +1,6 @@
 """The smoke replay tool on a synthetic export."""
 
+import dataclasses
 import datetime
 from pathlib import Path
 
@@ -18,6 +19,8 @@ LOCATIONS = (LocationPeriod(parse_utc("2026-01-01T00:00:00Z"), "main_entrance"),
 DAY_WINDOW = (datetime.time(7, 0), datetime.time(22, 0))
 HEADER = [TIME_COLUMN, *FIELD_COLUMNS]
 QUIET = (3.0, 3.0, 3.0)
+# The tool's counting is tested with the plain first-minute rule
+FIRST_MINUTE = SmokeSettings(excess_ug=20.0, confirm_minutes=1)
 
 
 def write_export(path: Path, rows: list) -> Path:
@@ -44,9 +47,9 @@ def series(plumes: dict, humidity: float = 60.0, count: int = 400, start=START) 
     return rows
 
 
-def analyze_rows(tmp_path, rows, locations=LOCATIONS):
+def analyze_rows(tmp_path, rows, locations=LOCATIONS, settings=FIRST_MINUTE):
     minutes, _, _ = tool.load_minutes(write_export(tmp_path / "e.csv", rows), locations)
-    return tool.analyze(minutes, SmokeSettings(), DAY_WINDOW)
+    return tool.analyze(minutes, settings, DAY_WINDOW)
 
 
 def same(value: float) -> tuple:
@@ -193,8 +196,8 @@ def test_sweep_uses_the_given_fog_rise(tmp_path):
     minutes, _, _ = tool.load_minutes(
         write_export(tmp_path / "e.csv", series(plumes, humidity=97.0)), LOCATIONS
     )
-    default = tool.sweep(minutes, DAY_WINDOW)
-    strict = tool.sweep(minutes, DAY_WINDOW, fog_rise_ug=5.0)
+    default = tool.sweep(minutes, DAY_WINDOW, FIRST_MINUTE)
+    strict = tool.sweep(minutes, DAY_WINDOW, dataclasses.replace(FIRST_MINUTE, fog_rise_ug=5.0))
 
     def skipped(rows):
         return [r for r in rows if r["excess_ug"] == 20.0 and r["fog_humidity"] == 95.0][0][
@@ -203,3 +206,84 @@ def test_sweep_uses_the_given_fog_rise(tmp_path):
 
     assert skipped(default) == 1
     assert skipped(strict) == 0
+
+
+def test_default_rule_skips_a_small_one_minute_puff_but_counts_it_as_a_candidate(tmp_path):
+    plumes = {200: same(35.0), 300: same(35.0), 301: same(35.0), 400: same(60.0)}
+    result = analyze_rows(tmp_path, series(plumes, count=500), settings=SmokeSettings())
+    assert result["candidate_events"] == 3
+    assert result["would_hold_events"] == 2
+    assert result["trigger_minutes"] == 2
+
+
+def test_sweep_keeps_the_confirmation_of_the_given_settings(tmp_path):
+    minutes, _, _ = tool.load_minutes(
+        write_export(tmp_path / "e.csv", series({200: same(35.0)})), LOCATIONS
+    )
+    confirm = tool.sweep(minutes, DAY_WINDOW, SmokeSettings())
+    first = tool.sweep(minutes, DAY_WINDOW, FIRST_MINUTE)
+
+    def holds(rows):
+        return [r for r in rows if r["excess_ug"] == 20.0 and r["fog_humidity"] == 95.0][0][
+            "would_hold_events"
+        ]
+
+    assert holds(confirm) == 0
+    assert holds(first) == 1
+
+
+@pytest.mark.parametrize(
+    ("arguments", "text"),
+    [
+        ([], "or one with an excess of 40 or more"),
+        (["--instant-excess-ug", "0"], "two minutes over the limit in a row trigger"),
+        (["--confirm-minutes", "1"], "the first minute over the limit triggers"),
+    ],
+)
+def test_report_names_the_confirmation_rule(tmp_path, capsys, arguments, text):
+    export = write_export(tmp_path / "e.csv", series({200: same(80.0)}))
+    assert tool.main([str(export), *arguments]) == 0
+    assert text in capsys.readouterr().out
+
+
+def test_default_rule_counts_no_fog_without_fog_humidity(tmp_path):
+    plumes = {200: same(35.0), 300: same(35.0), 301: same(35.0)}
+    fog = analyze_rows(tmp_path, series(plumes), settings=SmokeSettings())["fog"]
+    assert fog["fully_skipped_events"] == 0
+    assert fog["partly_skipped_events"] == 0
+
+
+def test_default_rule_counts_a_two_minute_plume_as_persistent(tmp_path):
+    plumes = {200: same(60.0), 300: same(35.0), 301: same(35.0)}
+    result = analyze_rows(tmp_path, series(plumes), settings=SmokeSettings())
+    assert result["would_hold_events"] == 2
+    assert result["would_hold_without_persistence"] == 1
+    assert result["one_minute_peaks"] == [60.0]
+
+
+def test_avoided_share_counts_the_unconfirmed_first_minute_as_missed(tmp_path):
+    plumes = {300: same(35.0), 301: same(45.0), 302: same(45.0)}
+    result = analyze_rows(tmp_path, series(plumes), settings=SmokeSettings())
+    # excess over base 3: 32 unconfirmed, then 42 (trigger) and 42; +1 avoids 42 of 116
+    assert result["avoided_median"][1] == pytest.approx(42.0 / 116.0)
+    assert result["avoided_median"][2] == pytest.approx(0.0)
+
+
+def test_sweep_confirms_every_trigger_where_the_limit_reaches_the_instant_limit(tmp_path):
+    minutes, _, _ = tool.load_minutes(
+        write_export(tmp_path / "e.csv", series({200: same(80.0)})), LOCATIONS
+    )
+    rows = tool.sweep(minutes, DAY_WINDOW, SmokeSettings())
+    instant = {r["excess_ug"]: r["instant_ug"] for r in rows}
+    assert instant[20.0] == 40.0
+    assert instant[25.0] == 40.0
+    assert instant[50.0] is None
+    # A one-minute 80 is over 50 by 27 only, so with every trigger confirmed no hold starts
+    assert all(r["would_hold_events"] == 0 for r in rows if r["excess_ug"] == 50.0)
+    assert "instant" in "\n".join(tool.format_sweep(rows))
+
+
+def test_an_instant_limit_below_the_excess_limit_exits_with_an_error(tmp_path, capsys):
+    export = write_export(tmp_path / "e.csv", series({200: same(80.0)}))
+    assert tool.main([str(export), "--excess-ug", "50"]) == 1
+    assert "instant_excess_ug" in capsys.readouterr().err
