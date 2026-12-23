@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from src.aggregation.air_quality_fields import AIR_QUALITY_FIELDS
+
 DASHBOARDS = Path(__file__).parents[2] / "grafana" / "dashboards"
 CURSOR_PANELS = {
     "Spot Price",
@@ -33,6 +35,14 @@ AIR_QUALITY_BUCKET = {
 }
 SMOKE_BUCKET = "load_control"
 AIR_PANELS = ("PM2.5 Indoor and Outdoor", "Indoor Air (office)", "Outdoor PM")
+# (panel, refId) -> the analytics fields it shows on a range longer than 48 h
+AIR_TIER_FIELDS = {
+    ("Outdoor Temperatures", "C"): {"aq_outdoor_temp"},
+    ("Humidity", "B"): {"aq_outdoor_humidity"},
+    ("PM2.5 Indoor and Outdoor", "A"): {"aq_office_pm25", "aq_outdoor_pm25"},
+    ("Indoor Air (office)", "A"): {"aq_office_co2", "aq_office_pm10", "aq_office_pm1"},
+    ("Outdoor PM", "A"): {"aq_outdoor_pm25", "aq_outdoor_pm10", "aq_outdoor_pm1"},
+}
 
 
 def _panels(name):
@@ -129,7 +139,7 @@ def test_a_bucket_is_picked_by_the_past_part_of_the_range(name):
             past = "pastStop = if v.timeRangeStop > now() then now() else v.timeRangeStop"
             assert past in query, title
             assert "windowDuration = int(v: pastStop) - int(v: v.timeRangeStart)" in query, title
-    assert tiered == 17
+    assert tiered == 22
 
 
 @pytest.mark.parametrize(
@@ -202,6 +212,24 @@ def test_the_outdoor_device_shows_nothing_from_its_indoor_spell(name):
         query = _target(panels[title], ref)["query"]
         assert f'from(bucket: "{AIR_QUALITY_BUCKET[name]}")' in query, title
         assert 'r.location != "indoor"' in query, title
+
+
+@pytest.mark.parametrize("panel, fields", sorted(AIR_TIER_FIELDS.items()))
+@pytest.mark.parametrize("name", sorted(AIR_QUALITY_BUCKET))
+def test_a_long_range_reads_the_air_quality_aggregates(name, panel, fields):
+    """Staging reads the production tiers, as it reads the production raw data."""
+    title, ref = panel
+    query = _target(_panels(name)[title], ref)["query"]
+    raw, *tiers = re.split(r"^t[23] = ", query, flags=re.MULTILINE)
+    assert f'from(bucket: "{AIR_QUALITY_BUCKET[name]}")' in raw
+    assert "range(start: rawStart, stop: rawStop)" in raw
+    assert "range(start: v.timeRangeStart" not in raw
+    assert len(tiers) == 2
+    for tier, bucket, start in zip(tiers, ("analytics_15min", "analytics_1hour"), ("t2", "t3")):
+        assert tier.startswith(f'from(bucket: "{bucket}")')
+        assert f"range(start: {start}Start, stop: {start}Stop)" in tier
+        assert set(re.findall(r"aq_\w+", tier)) == fields <= set(AIR_QUALITY_FIELDS)
+    assert re.search(r"union\(tables: \[.*\bt2, t3\b.*\]\)", query)
 
 
 @pytest.mark.parametrize("name", sorted(AIR_QUALITY_BUCKET))
